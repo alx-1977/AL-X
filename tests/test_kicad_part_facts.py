@@ -20,7 +20,7 @@ from alx.contracts import (  # noqa: E402
     CapabilityAttempt, CapabilityAttemptDisposition, CapabilityDefinition, CapabilityResult,
     CapabilityResultState, ModelCompletion, SideEffect, StructuredSchema, ValueKind,
 )
-from alx.providers.kicad import KiCadProvider  # noqa: E402
+from alx.providers.kicad import KiCadError, KiCadProvider  # noqa: E402
 from alx.providers.kicad_facts import FactsError, find, part_of_document, save, view  # noqa: E402
 from alx.specialists.worker import MechanicalWorker  # noqa: E402
 from alx.tools.board_agent import BOARD_AGENT_KICAD_ACTIONS  # noqa: E402
@@ -41,7 +41,7 @@ class FactsStoreTests(unittest.TestCase):
         path, _, counts = save(self.library, "M524MEA", source="/ds/M524MEA-2491516617.pdf",
                                aliases=["M-SoM"], pins=[PIN36],
                                notes=[{"topic": "boot", "text": "RGBR low at boot enters trap mode", "page": 30}])
-        self.assertEqual(counts, {"pins": 1, "notes": 1, "aliases": 1})
+        self.assertEqual(counts, {"pins": 1, "notes": 1, "aliases": 1, "index": 0})
         self.assertEqual(path.name, "M524MEA.json")
         for name in ("M524MEA", "m524mea", "M-SoM", "msom", part_of_document("/x/M524MEA-2491516617.pdf")):
             self.assertEqual(find(self.library, name)[0], path, name)
@@ -129,12 +129,77 @@ class ProviderTests(unittest.TestCase):
                            "pins": [{"number": "1", "name": "VDD", "page": 3}],
                            "notes": [{"topic": "thresholds", "text": "VCU 4.28 V, VDL 3.0 V", "page": 7}]})
         self.assertEqual(saved.state, CapabilityResultState.SUCCEEDED, saved.failure)
-        self.assertEqual(saved.values["result"]["saved"], {"pins": 1, "notes": 1, "aliases": 0})
+        self.assertEqual(saved.values["result"]["saved"], {"pins": 1, "notes": 1, "aliases": 0, "index": 0})
         again = self.call({"action": "part_facts", "part": "s82d1aad-a8t2u7"})
         self.assertEqual(again.values["result"]["pins"], {"1": "VDD (S-82D1A.pdf p.3)"})
         refused = self.call({"action": "part_facts", "part": "X", "pins": [{"number": "1", "name": "A", "page": 1}]})
         self.assertEqual(refused.failure["code"], "arguments_unusable")
         self.assertIn("source", refused.failure["recovery"]["detail"])
+
+    def library_symbols(self) -> None:
+        (self.library / "symbols").mkdir()
+        (self.library / "symbols" / "FireFli_ICs.kicad_sym").write_text(
+            '(kicad_symbol_lib\n\t(symbol "SW1"\n\t\t(property "LCSC" "C470905")\n'
+            '\t\t(property "Description" "SPDT (2.5 to 5.5 V \\"typ\\" ((")\n'
+            '\t\t(symbol "SW1_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1"))\n'
+            '\t\t\t(pin passive line (at 0 0 0) (length 2.54) (name "B") (number "2"))\n'
+            '\t\t\t(pin passive line (at 0 0 0) (length 2.54) (name "C") (number "3")))\n\t)\n)\n')
+        (self.library / "symbols" / "FireFli_Capacitors.kicad_sym").write_text(
+            '(kicad_symbol_lib\n\t(symbol "CC0402JRNPO9BN101"\n\t\t(extends "C")\n'
+            '\t\t(property "Value" "100p")\n\t\t(property "LCSC" "C1546")\n\t)\n)\n')
+
+    def test_a_part_is_captured_in_full_and_says_what_it_lacks(self) -> None:
+        # Friedl, 28 Nov: read in full once (every pin, ratings, guidance, a page index), then
+        # later details at their page only.
+        self.library_symbols()
+        missing = self.provider.part_facts({"part": "SW1"})
+        self.assertIn("capture it in full", missing["hint"])
+        self.assertIn("index", missing["hint"])
+        partly = self.provider.part_facts({"part": "SW1", "source": "/ds/sw1.pdf",
+                                           "pins": [{"number": "1", "name": "RFC", "page": 9}]})
+        self.assertEqual((partly["pins_held"], partly["pins_total"], partly["complete"]), (1, 3, False))
+        self.assertIn("pins held 1 of 3", partly["hint"])
+        self.assertIn("no page index", partly["hint"])
+        whole = self.provider.part_facts({"part": "SW1", "source": "/ds/sw1.pdf",
+                                          "pins": [{"number": "2", "name": "RF1", "page": 9},
+                                                   {"number": "3", "name": "RF2", "page": 9}],
+                                          "index": [{"topic": "pin table", "page": 9}, {"topic": "layout", "page": 11},
+                                                    {"topic": "Pin table", "page": 8}]})
+        self.assertTrue(whole["complete"])
+        self.assertEqual(whole["index"], ["Pin table: p.8", "layout: p.11"])   # a topic given again replaces
+        self.assertNotIn("hint", whole)
+
+    def test_a_module_is_checked_against_the_connector_symbol_it_fits(self) -> None:
+        # 28 Nov replay: the M-SoM held one pin; nothing said so, and its datasheet was read twice.
+        self.library_symbols()
+        loose = self.provider.part_facts({"part": "MOD1", "source": "/ds/mod.pdf",
+                                          "pins": [{"number": "1", "name": "D2", "page": 20}]})
+        self.assertIn("fits:", loose["hint"])
+        fitted = self.provider.part_facts({"part": "MOD1", "fits": "FireFli_ICs:SW1"})   # as find_part names it
+        self.assertEqual((fitted["fits"], fitted["pins_held"], fitted["pins_total"]), ("FireFli_ICs:SW1", 1, 3))
+        # Brackets inside a quoted description are text: the symbol and its pins read whole.
+        from alx.providers.kicad_facts import library_part
+        symbol = library_part(self.library, "SW1")
+        self.assertEqual((len(symbol["pins"]), symbol["fields"]["LCSC"]), (3, "C470905"))
+        self.assertIsNone(library_part(self.library, "FireFli_Capacitors:SW1"))
+        self.assertIn("pins held 1 of 3", fitted["hint"])
+        kept = self.provider._facts_kept("/ds/MOD1-0123abcd.pdf", document=True)
+        self.assertIn("incomplete (pins held 1 of 3, no page index)", kept["hint"])
+        self.assertIn("while this datasheet is open", kept["hint"])
+
+    def test_a_firefli_passive_needs_no_datasheet(self) -> None:
+        self.library_symbols()
+        answer = self.provider.part_facts({"part": "CC0402JRNPO9BN101"})
+        self.assertTrue(answer["passive"])
+        self.assertEqual(answer["fields"]["LCSC"], "C1546")
+        self.assertIn("no datasheet", answer["hint"])
+        with self.assertRaises(KiCadError):
+            self.provider.part_facts({"part": "CC0402JRNPO9BN101", "source": "/ds/c.pdf",
+                                      "pins": [{"number": "1", "name": "1", "page": 1}]})
+        fetched = self.provider.fetch_datasheet({"part_number": "CC0402JRNPO9BN101"})
+        self.assertEqual((fetched["source"], fetched["library_part"]), ("library", "FireFli_Capacitors:CC0402JRNPO9BN101"))
+        with self.assertRaises(KiCadError):   # with a need it is fetched (no source configured here)
+            self.provider.fetch_datasheet({"part_number": "CC0402JRNPO9BN101", "need": "DC bias curve"})
 
     def test_pins_and_notes_arrive_as_read_only_records(self) -> None:
         # The broker freezes arguments; every save in the 28 Nov replay was refused as "not an object".
@@ -142,7 +207,7 @@ class ProviderTests(unittest.TestCase):
         saved = self.provider.part_facts({"part": "U9", "source": "/ds/u9.pdf",
                                           "pins": (frozen({"number": "1", "name": "VDD", "page": 9}),),
                                           "notes": (frozen({"text": "tie VEN low", "page": 9}),)})
-        self.assertEqual(saved["saved"], {"pins": 1, "notes": 1, "aliases": 0})
+        self.assertEqual(saved["saved"], {"pins": 1, "notes": 1, "aliases": 0, "index": 0})
 
     def test_find_part_marks_parts_with_facts(self) -> None:
         save(self.library, "S-82D1AAD-A8T2U7", description="Li-ion protection")

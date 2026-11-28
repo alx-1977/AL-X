@@ -353,9 +353,11 @@ FETCH_DATASHEET = CapabilityDefinition('fetch_datasheet',
     "(not to his Desktop). Use it before saying a datasheet "
     'cannot be found; tried lists every source and why it failed. A family number that is not one '
     'exact part (74LVC1G123) is refused with candidates in recovery: each part DigiKey lists with '
-    'its maker, package and description; choose the exact part_number and call again.',
-    obj({'part_number': S, 'manufacturer': S}, ('part_number',)),
-    obj({'path': S, 'source': S, 'url': S, 'tried': array(MAP), 'facts_held': MAP},
+    'its maker, package and description; choose the exact part_number and call again. A FireFli '
+    'resistor, capacitor or inductor answers from its library part instead, unless need says what for.',
+    obj({'part_number': S, 'manufacturer': S, 'need': S}, ('part_number',)),
+    obj({'path': S, 'source': S, 'url': S, 'tried': array(MAP), 'facts_held': MAP, 'passive': B,
+         'library_part': S, 'fields': MAP, 'hint': S},
         ('path', 'source', 'url', 'tried')),
     SideEffect.NONE, FAILURES)
 COPY_LIBRARY = CapabilityDefinition('copy_library',
@@ -482,23 +484,26 @@ ADD_PASSIVE = CapabilityDefinition('add_passive',
     SideEffect.NONE, FAILURES)
 
 PART_FACTS = CapabilityDefinition('part_facts',
-    'The facts kept for a part (pinout, pin functions, layout and design notes), each naming the '
-    'datasheet and page it came from, changing nothing of his design. Ask before opening a datasheet: '
-    'part is its part number or another name it goes by. When nothing is kept, or the job needs '
-    'something new, read the datasheet at that page only, then save what a later job will need in '
-    'the same call, the whole pin table while it is open, not only the pins this job uses: '
-    'pins [{number, name, function, note, page}], notes [{topic, text, page}] (layout '
-    'keep-outs, boot pins, supply needs, RF guidance), aliases (other names: module name, family, '
-    'B-SoM/M-SoM), description, and source (the datasheet path). Saving needs no approval and merges: '
-    'a pin given again replaces the old one. A part with many pins comes in pieces: call again with '
-    'start set to next_start for the rest. find_part marks parts with facts_kept; a datasheet\'s '
-    'first read and fetch_datasheet say facts_held (how many) when there are some.',
+    'The facts kept for a part (pinout, pin functions, ratings, design and layout guidance, and the page '
+    'of each datasheet section), each naming the datasheet and page it came from, changing nothing of '
+    'his design. Ask before opening a datasheet: part is its part number or another name it goes by. '
+    'When nothing is kept, capture the part in full in one save, once: pins [{number, name, function, '
+    'note, page}] for the whole pin table; notes [{topic, text, page}] for the key ratings and the '
+    'datasheet\'s own guidance (application circuit, required capacitors, layout, RF, boot pins); index '
+    '[{topic, page}] for each section; aliases (module name, family, B-SoM/M-SoM), description and source '
+    '(the datasheet path); fits names the FireFli library symbol its pins land on when the part is not one (the M-SoM on its M.2 connector symbol). Later, read only the indexed page of a detail they lack, then add it. pins_held '
+    'and pins_total say whether the pin table is complete. Saving needs no approval and merges. FireFli '
+    'resistors, capacitors and inductors answer passive with their library fields: no datasheet or facts. '
+    'A part with many pins comes in pieces: call again with start set to next_start.',
     obj({'part': S, 'source': S, 'aliases': array(S), 'description': S,
          'pins': array(obj({'number': S, 'name': S, 'function': S, 'note': S, 'page': I},
                            ('number', 'name', 'page'))),
-         'notes': array(obj({'topic': S, 'text': S, 'page': I}, ('text', 'page'))), 'start': I}, ('part',)),
+         'notes': array(obj({'topic': S, 'text': S, 'page': I}, ('text', 'page'))),
+         'index': array(obj({'topic': S, 'page': I}, ('topic', 'page'))), 'fits': S, 'start': I}, ('part',)),
     obj({'part': S, 'found': B, 'aliases': array(S), 'description': S, 'sources': array(S), 'pins': MAP,
-         'pin_count': I, 'next_start': I, 'notes': array(S), 'updated': S, 'file': S, 'saved': MAP, 'hint': S},
+         'pin_count': I, 'next_start': I, 'notes': array(S), 'index': array(S), 'pins_held': I, 'pins_total': I,
+         'complete': B, 'fits': S, 'passive': B, 'library_part': S, 'fields': MAP, 'updated': S, 'file': S, 'saved': MAP,
+         'hint': S},
         ('part', 'found', 'pins', 'notes')),
     SideEffect.NONE, FAILURES)
 

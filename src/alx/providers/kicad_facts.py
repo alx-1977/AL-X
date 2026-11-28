@@ -25,7 +25,10 @@ from pathlib import Path
 
 FOLDER = "facts"
 MAX_PINS = 400
-MAX_NOTES = 40
+MAX_NOTES = 80
+MAX_INDEX = 60
+# Simple passives: the library part holds all a job needs (value, package, rating, LCSC).
+PASSIVE_LIBRARIES = ("FireFli_Resistors", "FireFli_Capacitors", "FireFli_Inductors")
 MAX_ALIASES = 20
 MAX_TEXT = 600
 # Pins handed over per call, by their text: a 400-pin part comes in pieces (start, next_start).
@@ -91,7 +94,80 @@ def held(library: Path) -> dict[str, str]:
     return out
 
 
-def view(path: Path, data: dict, start: int = 0) -> dict:
+_SYMBOLS: dict = {}
+
+
+def library_part(library: Path, name: str) -> dict | None:
+    """The FireFli library symbol a part number names: {"library", "symbol", "pins" (its pin
+    numbers, empty for a symbol that extends another), "fields"}, or None."""
+    # LIBRARY:NAME, as find_part gives it, is that library's symbol (review of #255).
+    only, _, bare = str(name).rpartition(":")
+    wanted = key_of(bare)
+    if not wanted:
+        return None
+    for path in sorted((Path(library) / "symbols").glob("*.kicad_sym")):
+        if only and path.stem != only:
+            continue
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        cached = _SYMBOLS.get(path)
+        if cached is None or cached[0] != stamp:
+            text = path.read_text(errors="replace")
+            names = {key_of(m.group(1)): (m.group(1), m.start()) for m in re.finditer(r'\n\t\(symbol "([^"]+)"', text)}
+            cached = _SYMBOLS[path] = (stamp, text, names)
+        _, text, names = cached
+        if wanted not in names:
+            continue
+        symbol, start = names[wanted]
+        start = text.index("(", start)
+        depth, end, quoted, escaped = 0, start, False, False
+        for end in range(start, len(text)):
+            char = text[end]
+            if quoted:
+                # A bracket inside a quoted value is text, not structure (review of #255).
+                escaped, quoted = (False, True) if escaped else (char == "\\", char != '"')
+                continue
+            if char == '"':
+                quoted = True
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if depth == 0:
+                break
+        block = text[start:end + 1]
+        fields = {}
+        for field, value in re.findall(r'\(property "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"', block):
+            fields.setdefault(field, value)
+        return {"library": path.stem, "symbol": symbol, "fields": fields,
+                "pins": sorted(set(re.findall(r'\(number "([^"]*)"', block)), key=_pin_order)}
+    return None
+
+
+def pins_total(library: Path, part: str, data: dict | None = None) -> int | None:
+    """How many pins the part's pin table has: its own library symbol's, or the one its facts fit."""
+    for name in (part, (data or {}).get("fits")):
+        symbol = library_part(library, name) if name else None
+        # A connector's mounting and shield pads are in no datasheet's pin table.
+        pins = [n for n in (symbol or {}).get("pins") or ()
+                if not re.fullmatch(r"(?i)(MP|MH|SH|SHIELD|SHELL)\d*", n)]
+        if pins:
+            return len(pins)
+    return None
+
+
+def passive(part: dict | None) -> bool:
+    return bool(part) and part["library"] in PASSIVE_LIBRARIES
+
+
+def _held(data: dict, total: int | None) -> dict:
+    held = len(data.get("pins") or {})
+    out = {"pins_held": held}
+    if total:
+        out.update(pins_total=total, complete=held >= total)
+    return out
+
+
+def view(path: Path, data: dict, start: int = 0, total: int | None = None) -> dict:
     """The facts as she reads them: pins as one line each, keyed by pin number, from pin
     index start for about PIN_PAGE_CHARACTERS (next_start says where the rest begins);
     the notes come with the first piece."""
@@ -111,18 +187,29 @@ def view(path: Path, data: dict, start: int = 0) -> dict:
     out = {"part": data.get("part") or path.stem, "aliases": list(data.get("aliases") or []),
            "description": data.get("description") or "", "sources": list(data.get("sources") or []),
            "pins": pins, "pin_count": len(ordered), "notes": notes, "updated": data.get("updated") or "",
-           "file": str(path)}
+           "file": str(path), "fits": data.get("fits") or "",
+           "index": ["%s: p.%s" % (item["topic"], item["page"]) for item in data.get("index") or []],
+           **_held(data, total)}
     if index < len(ordered):
         out["next_start"] = index
     return out
 
 
-def brief(path: Path, data: dict) -> dict:
+def brief(path: Path, data: dict, total: int | None = None) -> dict:
     """What a datasheet read carries: that facts are kept and how many, never the facts
     themselves, so the document's own text always arrives whole."""
+    held = _held(data, total)
+    if held.get("complete") is False or not data.get("index"):
+        # 28 Nov replay: the M-SoM's facts held one pin of 70; told only "facts are kept", she read
+        # its datasheet twice and never completed them.
+        lacking = (["pins held %d of %d" % (held["pins_held"], held["pins_total"])] if held.get("complete") is False
+                   else []) + ([] if data.get("index") else ["no page index"])
+        hint = ("kept facts are incomplete (%s): while this datasheet is open, save the rest in one part_facts "
+                "call, so no later job reads it again" % ", ".join(lacking))
+    else:
+        hint = "kept facts: part_facts gives them, with the page index; read here only the page of something they lack"
     return {"part": data.get("part") or path.stem, "pins": len(data.get("pins") or {}),
-            "notes": len(data.get("notes") or []),
-            "hint": "kept facts: part_facts gives them; read on here only for something they lack"}
+            "notes": len(data.get("notes") or []), **held, "hint": hint}
 
 
 def _same_words(text: str) -> str:
@@ -154,15 +241,15 @@ def _page(value, where: str) -> int:
 
 
 def save(library: Path, part: str, *, source: str = "", aliases=(), description: str = "",
-         pins=(), notes=()) -> tuple[Path, dict, dict]:
+         pins=(), notes=(), index=(), fits: str = "") -> tuple[Path, dict, dict]:
     """Merge new facts into the part's file; returns (path, data, counts saved).
 
     A pin given again replaces what was held for that pin; a note already held
     (same words) is not added twice. Every pin and note names its page in source.
     """
     part = _text(part, "part", 100, required=True)
-    pins, notes = list(pins or ()), list(notes or ())
-    if (pins or notes) and not str(source or "").strip():
+    pins, notes, sections = list(pins or ()), list(notes or ()), list(index or ())
+    if (pins or notes or sections) and not str(source or "").strip():
         raise FactsError("source is needed with pins or notes: the datasheet (or document) path they are read from")
     label = Path(str(source)).name if source else ""
     folder = library / FOLDER
@@ -175,7 +262,7 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
             path, data = folder / file_name(part), {"part": part}
         else:
             path, data = found
-        counts = {"pins": 0, "notes": 0, "aliases": 0}
+        counts = {"pins": 0, "notes": 0, "aliases": 0, "index": 0}
         stored_pins = dict(data.get("pins") or {})
         for index, pin in enumerate(pins):
             if not isinstance(pin, Mapping):
@@ -204,6 +291,17 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
             counts["notes"] += 1
         if len(stored_notes) > MAX_NOTES:
             raise FactsError("more than %d notes for one part: keep the ones a later job needs" % MAX_NOTES)
+        # The page of each section, so a later detail is read at its page only (28 Nov, Friedl).
+        stored_index = {key_of(item.get("topic", "")): item for item in data.get("index") or []}
+        for number, item in enumerate(sections):
+            if not isinstance(item, Mapping):
+                raise FactsError("index[%d] must be an object" % number)
+            topic = _text(item.get("topic"), "index[%d].topic" % number, 60, required=True)
+            stored_index[key_of(topic)] = {"topic": topic, "page": _page(item.get("page"), "index[%d]" % number),
+                                           "source": label}
+            counts["index"] += 1
+        if len(stored_index) > MAX_INDEX:
+            raise FactsError("more than %d index entries" % MAX_INDEX)
         stored_aliases = list(data.get("aliases") or [])
         names = {key_of(item) for item in stored_aliases + [data.get("part", ""), path.stem]}
         for item in aliases or ():
@@ -222,9 +320,15 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
         if source and str(source) not in sources:
             sources.append(str(source))
         data = dict(data, aliases=stored_aliases, sources=sources, pins=stored_pins, notes=stored_notes,
+                    index=sorted(stored_index.values(), key=lambda item: (item["page"], item["topic"])),
                     updated=date.today().isoformat())
         if description:
             data["description"] = description
+        # The library symbol these pins land on when the part is not one itself (the M-SoM on the
+        # M.2 connector symbol): its pins count whether the pin table is complete.
+        fits = _text(fits, "fits", 100)
+        if fits:
+            data["fits"] = fits
         handle, temporary = tempfile.mkstemp(dir=folder, prefix=".facts-", suffix=".json")
         try:
             with os.fdopen(handle, "w") as out:
@@ -239,4 +343,5 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
     return path, data, counts
 
 
-__all__ = ["FactsError", "brief", "find", "held", "key_of", "part_of_document", "save", "view"]
+__all__ = ["FactsError", "brief", "find", "held", "key_of", "library_part", "part_of_document", "passive", "pins_total", "save",
+           "view"]
