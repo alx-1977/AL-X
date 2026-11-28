@@ -250,6 +250,26 @@ class BoardAgentTests(unittest.TestCase):
         # Across stretches the identical datasheet read is still answered from the first.
         self.assertEqual(sum(1 for item in self.dispatched if item.arguments == reading), 1)
 
+    def test_a_repeated_facts_lookup_says_so_until_facts_are_saved(self) -> None:
+        """28 Nov replay: six of 17 facts lookups asked again for a part just answered."""
+        def dispatch(item):
+            self.dispatched.append(item)
+            return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
+                item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED,
+                {"action": item.arguments["action"], "result": {"part": "SW1", "found": False}}))
+        lookup = {"action": "part_facts", "part": "SW1"}
+        saving = {"action": "part_facts", "part": "SW1", "source": "/ds/sw1.pdf",
+                  "pins": [{"number": "1", "name": "A", "page": 2}]}
+        model = SessionModel([call(lookup), call(lookup), call(saving), call(lookup), report("step_ready", "schematic")])
+        agent = BoardJobAgent(model, dispatch, (KICAD,), Path(self.folder.name))
+        done = agent.work(job_id=None, brief="Add a switch.", message=None, max_calls=20)
+        self.assertEqual(done["status"], "step_ready")
+        self.assertTrue(done["calls"][1].get("repeated_read"))
+        self.assertIn("asked_before", json.loads(model.requests[2].tool_result))
+        # After a save the lookup runs again: the facts changed.
+        self.assertFalse(done["calls"][3].get("repeated_read"))
+        self.assertEqual(sum(1 for item in self.dispatched if item.arguments == lookup), 2)
+
     def test_alx_can_stop_a_running_stretch(self) -> None:
         agent_box = {}
 

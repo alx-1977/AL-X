@@ -47,10 +47,17 @@ NOTEBOOK_KEPT = 80
 # them without running again. Reads of the work copy are never kept: edits change it.
 # find_part is not here: the library grows during a job (add_part, write-back), review of #247.
 UNCHANGING_READS = ("read_reference", "fetch_datasheet")
+# A facts lookup is kept too until facts are next saved (28 Nov replay: six of 17 lookups asked
+# again for a part a few calls after the first answer).
+FACTS_SAVES = ("pins", "notes", "aliases", "description", "index")
 
 
 def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
     """The key of a read whose answer cannot change during the job, or None."""
+    if capability_id == "kicad" and arguments.get("action") == "part_facts":
+        if any(arguments.get(k) for k in FACTS_SAVES):
+            return None
+        return json.dumps([capability_id, dict(arguments)], sort_keys=True, default=str)
     if capability_id != "kicad" or arguments.get("action") not in UNCHANGING_READS:
         return None
     path = str(arguments.get("path", ""))
@@ -100,7 +107,8 @@ If a crop is unavailable, use render and look. Use revert_to with a kept revisio
 - Judge by compared_to_original: nothing new against his original, nothing unconnected, and the \
 schematic and board agreeing pin by pin. A clean DRC alone is not enough.
 - The datasheet is the reference for every part: pins, unused and NC pins, ground pins and \
-land patterns. Read it before you decide.
+land patterns. Ask part_facts first and read only the page of what they lack; FireFli resistors, \
+capacitors and inductors need no datasheet.
 - When something you need is not in his drawings or the datasheets (which connector pins or \
 channels are used, whether a firmware change is acceptable), call report_step with status \
 question and ask, rather than guess. Do not ask what a datasheet answers.
@@ -542,13 +550,27 @@ class BoardJobAgent(MechanicalWorker):
                 if presentation and asked.get("action") != "read_reference":
                     key = None
                 if key is not None and key in reads:
-                    # Read before in this job and unchanged since: the same answer, not run again.
+                    # Read before in this job and unchanged since: the same answer, not run again,
+                    # saying so (28 Nov: she did not see she had asked already).
                     answer, images = reads[key], ()
+                    try:
+                        earlier = json.loads(answer)
+                    except ValueError:
+                        earlier = None
+                    if isinstance(earlier, dict):
+                        answer = json.dumps({"asked_before": "you made this same call earlier in this job; "
+                                                             "this is that answer again", **earlier},
+                                            ensure_ascii=False, default=str)
                     summary = {"call_id": f"{job_id}-{len(calls) + 1}", "capability_id": "kicad",
                                "outcome": "succeeded", "repeated_read": True}
                 else:
                     answer, summary, images = self._call(completion.tool_use, f"{job_id}-{len(calls) + 1}")
                     if summary.get("outcome") == "succeeded":
+                        if asked.get("action") == "part_facts" and any(asked.get(k) for k in FACTS_SAVES):
+                            # Facts saved: an earlier lookup's answer is out of date.
+                            for old in [k for k in reads if '"part_facts"' in k]:
+                                del reads[old]
+                            self._save_reads(job_id, reads)
                         if key is not None:
                             reads[key] = answer
                             self._save_reads(job_id, reads)
