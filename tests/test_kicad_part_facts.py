@@ -140,6 +140,7 @@ class ProviderTests(unittest.TestCase):
         (self.library / "symbols").mkdir()
         (self.library / "symbols" / "FireFli_ICs.kicad_sym").write_text(
             '(kicad_symbol_lib\n\t(symbol "SW1"\n\t\t(property "LCSC" "C470905")\n'
+            '\t\t(property "Description" "SPDT (2.5 to 5.5 V \\"typ\\" ((")\n'
             '\t\t(symbol "SW1_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1"))\n'
             '\t\t\t(pin passive line (at 0 0 0) (length 2.54) (name "B") (number "2"))\n'
             '\t\t\t(pin passive line (at 0 0 0) (length 2.54) (name "C") (number "3")))\n\t)\n)\n')
@@ -174,8 +175,13 @@ class ProviderTests(unittest.TestCase):
         loose = self.provider.part_facts({"part": "MOD1", "source": "/ds/mod.pdf",
                                           "pins": [{"number": "1", "name": "D2", "page": 20}]})
         self.assertIn("fits:", loose["hint"])
-        fitted = self.provider.part_facts({"part": "MOD1", "fits": "SW1"})
-        self.assertEqual((fitted["fits"], fitted["pins_held"], fitted["pins_total"]), ("SW1", 1, 3))
+        fitted = self.provider.part_facts({"part": "MOD1", "fits": "FireFli_ICs:SW1"})   # as find_part names it
+        self.assertEqual((fitted["fits"], fitted["pins_held"], fitted["pins_total"]), ("FireFli_ICs:SW1", 1, 3))
+        # Brackets inside a quoted description are text: the symbol and its pins read whole.
+        from alx.providers.kicad_facts import library_part
+        symbol = library_part(self.library, "SW1")
+        self.assertEqual((len(symbol["pins"]), symbol["fields"]["LCSC"]), (3, "C470905"))
+        self.assertIsNone(library_part(self.library, "FireFli_Capacitors:SW1"))
         self.assertIn("pins held 1 of 3", fitted["hint"])
         kept = self.provider._facts_kept("/ds/MOD1-0123abcd.pdf", document=True)
         self.assertIn("incomplete (pins held 1 of 3, no page index)", kept["hint"])

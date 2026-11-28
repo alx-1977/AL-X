@@ -100,10 +100,14 @@ _SYMBOLS: dict = {}
 def library_part(library: Path, name: str) -> dict | None:
     """The FireFli library symbol a part number names: {"library", "symbol", "pins" (its pin
     numbers, empty for a symbol that extends another), "fields"}, or None."""
-    wanted = key_of(name)
+    # LIBRARY:NAME, as find_part gives it, is that library's symbol (review of #255).
+    only, _, bare = str(name).rpartition(":")
+    wanted = key_of(bare)
     if not wanted:
         return None
     for path in sorted((Path(library) / "symbols").glob("*.kicad_sym")):
+        if only and path.stem != only:
+            continue
         try:
             stamp = path.stat().st_mtime_ns
         except OSError:
@@ -118,9 +122,16 @@ def library_part(library: Path, name: str) -> dict | None:
             continue
         symbol, start = names[wanted]
         start = text.index("(", start)
-        depth, end = 0, start
+        depth, end, quoted, escaped = 0, start, False, False
         for end in range(start, len(text)):
-            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            char = text[end]
+            if quoted:
+                # A bracket inside a quoted value is text, not structure (review of #255).
+                escaped, quoted = (False, True) if escaped else (char == "\\", char != '"')
+                continue
+            if char == '"':
+                quoted = True
+            depth += {"(": 1, ")": -1}.get(char, 0)
             if depth == 0:
                 break
         block = text[start:end + 1]

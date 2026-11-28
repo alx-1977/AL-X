@@ -49,7 +49,7 @@ NOTEBOOK_KEPT = 80
 UNCHANGING_READS = ("read_reference", "fetch_datasheet")
 # A facts lookup is kept too until facts are next saved (28 Nov replay: six of 17 lookups asked
 # again for a part a few calls after the first answer).
-FACTS_SAVES = ("pins", "notes", "aliases", "description", "index")
+FACTS_SAVES = ("pins", "notes", "aliases", "description", "index", "fits")
 
 
 def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
