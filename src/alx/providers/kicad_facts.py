@@ -132,6 +132,18 @@ def library_part(library: Path, name: str) -> dict | None:
     return None
 
 
+def pins_total(library: Path, part: str, data: dict | None = None) -> int | None:
+    """How many pins the part's pin table has: its own library symbol's, or the one its facts fit."""
+    for name in (part, (data or {}).get("fits")):
+        symbol = library_part(library, name) if name else None
+        # A connector's mounting and shield pads are in no datasheet's pin table.
+        pins = [n for n in (symbol or {}).get("pins") or ()
+                if not re.fullmatch(r"(?i)(MP|MH|SH|SHIELD|SHELL)\d*", n)]
+        if pins:
+            return len(pins)
+    return None
+
+
 def passive(part: dict | None) -> bool:
     return bool(part) and part["library"] in PASSIVE_LIBRARIES
 
@@ -164,7 +176,7 @@ def view(path: Path, data: dict, start: int = 0, total: int | None = None) -> di
     out = {"part": data.get("part") or path.stem, "aliases": list(data.get("aliases") or []),
            "description": data.get("description") or "", "sources": list(data.get("sources") or []),
            "pins": pins, "pin_count": len(ordered), "notes": notes, "updated": data.get("updated") or "",
-           "file": str(path),
+           "file": str(path), "fits": data.get("fits") or "",
            "index": ["%s: p.%s" % (item["topic"], item["page"]) for item in data.get("index") or []],
            **_held(data, total)}
     if index < len(ordered):
@@ -175,10 +187,18 @@ def view(path: Path, data: dict, start: int = 0, total: int | None = None) -> di
 def brief(path: Path, data: dict, total: int | None = None) -> dict:
     """What a datasheet read carries: that facts are kept and how many, never the facts
     themselves, so the document's own text always arrives whole."""
+    held = _held(data, total)
+    if held.get("complete") is False or not data.get("index"):
+        # 28 Nov replay: the M-SoM's facts held one pin of 70; told only "facts are kept", she read
+        # its datasheet twice and never completed them.
+        lacking = (["pins held %d of %d" % (held["pins_held"], held["pins_total"])] if held.get("complete") is False
+                   else []) + ([] if data.get("index") else ["no page index"])
+        hint = ("kept facts are incomplete (%s): while this datasheet is open, save the rest in one part_facts "
+                "call, so no later job reads it again" % ", ".join(lacking))
+    else:
+        hint = "kept facts: part_facts gives them, with the page index; read here only the page of something they lack"
     return {"part": data.get("part") or path.stem, "pins": len(data.get("pins") or {}),
-            "notes": len(data.get("notes") or []), **_held(data, total),
-            "hint": "kept facts: part_facts gives them, with the page index; read here only the page of "
-                    "something they lack"}
+            "notes": len(data.get("notes") or []), **held, "hint": hint}
 
 
 def _same_words(text: str) -> str:
@@ -210,7 +230,7 @@ def _page(value, where: str) -> int:
 
 
 def save(library: Path, part: str, *, source: str = "", aliases=(), description: str = "",
-         pins=(), notes=(), index=()) -> tuple[Path, dict, dict]:
+         pins=(), notes=(), index=(), fits: str = "") -> tuple[Path, dict, dict]:
     """Merge new facts into the part's file; returns (path, data, counts saved).
 
     A pin given again replaces what was held for that pin; a note already held
@@ -293,6 +313,11 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
                     updated=date.today().isoformat())
         if description:
             data["description"] = description
+        # The library symbol these pins land on when the part is not one itself (the M-SoM on the
+        # M.2 connector symbol): its pins count whether the pin table is complete.
+        fits = _text(fits, "fits", 100)
+        if fits:
+            data["fits"] = fits
         handle, temporary = tempfile.mkstemp(dir=folder, prefix=".facts-", suffix=".json")
         try:
             with os.fdopen(handle, "w") as out:
@@ -307,5 +332,5 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
     return path, data, counts
 
 
-__all__ = ["FactsError", "brief", "find", "held", "key_of", "library_part", "part_of_document", "passive", "save",
+__all__ = ["FactsError", "brief", "find", "held", "key_of", "library_part", "part_of_document", "passive", "pins_total", "save",
            "view"]

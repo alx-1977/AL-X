@@ -168,6 +168,19 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(whole["index"], ["Pin table: p.8", "layout: p.11"])   # a topic given again replaces
         self.assertNotIn("hint", whole)
 
+    def test_a_module_is_checked_against_the_connector_symbol_it_fits(self) -> None:
+        # 28 Nov replay: the M-SoM held one pin; nothing said so, and its datasheet was read twice.
+        self.library_symbols()
+        loose = self.provider.part_facts({"part": "MOD1", "source": "/ds/mod.pdf",
+                                          "pins": [{"number": "1", "name": "D2", "page": 20}]})
+        self.assertIn("fits:", loose["hint"])
+        fitted = self.provider.part_facts({"part": "MOD1", "fits": "SW1"})
+        self.assertEqual((fitted["fits"], fitted["pins_held"], fitted["pins_total"]), ("SW1", 1, 3))
+        self.assertIn("pins held 1 of 3", fitted["hint"])
+        kept = self.provider._facts_kept("/ds/MOD1-0123abcd.pdf", document=True)
+        self.assertIn("incomplete (pins held 1 of 3, no page index)", kept["hint"])
+        self.assertIn("while this datasheet is open", kept["hint"])
+
     def test_a_firefli_passive_needs_no_datasheet(self) -> None:
         self.library_symbols()
         answer = self.provider.part_facts({"part": "CC0402JRNPO9BN101"})

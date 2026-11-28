@@ -491,7 +491,7 @@ PART_FACTS = CapabilityDefinition('part_facts',
     'note, page}] for the whole pin table; notes [{topic, text, page}] for the key ratings and the '
     'datasheet\'s own guidance (application circuit, required capacitors, layout, RF, boot pins); index '
     '[{topic, page}] for each section; aliases (module name, family, B-SoM/M-SoM), description and source '
-    '(the datasheet path). Later, read only the indexed page of a detail they lack, then add it. pins_held '
+    '(the datasheet path); fits names the FireFli library symbol its pins land on when the part is not one (the M-SoM on its M.2 connector symbol). Later, read only the indexed page of a detail they lack, then add it. pins_held '
     'and pins_total say whether the pin table is complete. Saving needs no approval and merges. FireFli '
     'resistors, capacitors and inductors answer passive with their library fields: no datasheet or facts. '
     'A part with many pins comes in pieces: call again with start set to next_start.',
@@ -499,10 +499,10 @@ PART_FACTS = CapabilityDefinition('part_facts',
          'pins': array(obj({'number': S, 'name': S, 'function': S, 'note': S, 'page': I},
                            ('number', 'name', 'page'))),
          'notes': array(obj({'topic': S, 'text': S, 'page': I}, ('text', 'page'))),
-         'index': array(obj({'topic': S, 'page': I}, ('topic', 'page'))), 'start': I}, ('part',)),
+         'index': array(obj({'topic': S, 'page': I}, ('topic', 'page'))), 'fits': S, 'start': I}, ('part',)),
     obj({'part': S, 'found': B, 'aliases': array(S), 'description': S, 'sources': array(S), 'pins': MAP,
          'pin_count': I, 'next_start': I, 'notes': array(S), 'index': array(S), 'pins_held': I, 'pins_total': I,
-         'complete': B, 'passive': B, 'library_part': S, 'fields': MAP, 'updated': S, 'file': S, 'saved': MAP,
+         'complete': B, 'fits': S, 'passive': B, 'library_part': S, 'fields': MAP, 'updated': S, 'file': S, 'saved': MAP,
          'hint': S},
         ('part', 'found', 'pins', 'notes')),
     SideEffect.NONE, FAILURES)

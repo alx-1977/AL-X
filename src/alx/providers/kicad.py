@@ -1119,14 +1119,14 @@ class KiCadProvider:
         """A part's kept facts, read once from its datasheet; with pins, notes, an index or aliases
         they are saved first (27 Nov 2026: one job read the M-SoM datasheet 26 times; Friedl: saved
         without asking, in the library's facts folder; 28 Nov: captured in full the first time)."""
-        from alx.providers.kicad_facts import FactsError, find, library_part, passive, save, view
+        from alx.providers.kicad_facts import FactsError, find, library_part, passive, pins_total, save, view
         library = self._firefli_library()
         part = str(arguments.get('part') or '').strip()
         start = arguments.get('start') or 0
         if not isinstance(start, int) or isinstance(start, bool) or start < 0:
             raise KiCadError('arguments_unusable', {'detail': 'start is the next_start a previous part_facts gave'})
         symbol = library_part(library, part)
-        saving = any(arguments.get(k) for k in ('pins', 'notes', 'aliases', 'description', 'index'))
+        saving = any(arguments.get(k) for k in ('pins', 'notes', 'aliases', 'description', 'index', 'fits'))
         if passive(symbol):
             # 28 Nov replay: 18 calls fetched, read and noted datasheets of resistors and capacitors.
             if saving:
@@ -1134,7 +1134,6 @@ class KiCadProvider:
             return {'part': part, 'found': False, 'pins': {}, 'notes': [], 'passive': True,
                     'library_part': '%s:%s' % (symbol['library'], symbol['symbol']), 'fields': symbol['fields'],
                     'hint': PASSIVE_HINT % symbol['library'][8:-1].lower()}
-        total = len(symbol['pins']) if symbol and symbol['pins'] else None
         if saving:
             source = str(arguments.get('source') or '').strip()
             if source:
@@ -1146,14 +1145,16 @@ class KiCadProvider:
                 path, data, counts = save(library, part, source=source, aliases=arguments.get('aliases') or (),
                                           description=arguments.get('description') or '',
                                           pins=arguments.get('pins') or (), notes=arguments.get('notes') or (),
-                                          index=arguments.get('index') or ())
+                                          index=arguments.get('index') or (), fits=arguments.get('fits') or '')
             except FactsError as error:
                 raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
-            return self._facts_hint(dict(view(path, data, total=total), found=True, saved=counts))
+            return self._facts_hint(dict(view(path, data, total=pins_total(library, part, data)), found=True,
+                                         saved=counts))
         found = find(library, part)
         if found is None:
             return {'part': part, 'found': False, 'pins': {}, 'notes': [], 'hint': FULL_CAPTURE % part}
-        return self._facts_hint(dict(view(*found, start=start, total=total), found=True))
+        hint = dict(view(*found, start=start, total=pins_total(library, part, found[1])), found=True)
+        return self._facts_hint(hint)
 
     @staticmethod
     def _facts_hint(result):
@@ -1162,6 +1163,9 @@ class KiCadProvider:
         if result.get('complete') is False:
             lacking.append('pins held %d of %d: save the rest of the pin table in one call' % (
                 result['pins_held'], result['pins_total']))
+        if result.get('pins_total') is None and not result.get('fits'):
+            lacking.append('fits: name the FireFli library symbol its pins land on (a module on its connector), '
+                           'so the pin table is checked complete')
         if not result.get('index'):
             lacking.append('no page index: save index [{topic, page}] for its sections (pin table, ratings, '
                            'application, layout, package)')
@@ -1170,14 +1174,13 @@ class KiCadProvider:
     def _facts_kept(self, part, document=False):
         """Whether facts are kept for a part (by its number, or the part a datasheet file is
         named after), as a brief pointer to part_facts, or None."""
-        from alx.providers.kicad_facts import brief, find, library_part, part_of_document
+        from alx.providers.kicad_facts import brief, find, part_of_document, pins_total
         try:
             name = part_of_document(part) if document else part
             found = find(self._firefli_library(), name)
-            symbol = library_part(self._firefli_library(), name) if found is not None else None
+            total = pins_total(self._firefli_library(), name, found[1]) if found is not None else None
         except (KiCadError, OSError):
             return None
-        total = len(symbol['pins']) if symbol and symbol['pins'] else None
         return None if found is None else brief(*found, total=total)
 
     def swap_part(self, arguments):
