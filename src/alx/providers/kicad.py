@@ -248,9 +248,22 @@ def script_hint(stderr):
     return ''
 
 
+def kicad_lock(name):
+    """A lock file KiCad keeps beside a file while it is open (~board.kicad_pcb.lck)."""
+    base = Path(name).name
+    return base.startswith('~') and base.endswith('.lck')
+
+
+def without_locks(hashes):
+    """An inventory without KiCad's lock files. On 29 Nov a copy made while his
+    board was open recorded them, and once KiCad closed every write-back of it was
+    refused as a changed original; an open board is refused on its own (board_open)."""
+    return {name: digest for name, digest in hashes.items() if not kicad_lock(name)}
+
+
 def design_inventory(source, *, exclude=frozenset()):
     """A design folder's inventory without what KiCad keeps beside the design."""
-    return inventory(source, exclude={*exclude, *not_design(source)})
+    return without_locks(inventory(source, exclude={*exclude, *not_design(source)}))
 
 
 _LIBRARY_SKIPPED = frozenset({'.git', '__pycache__', 'cache', 'node_modules'})
@@ -351,7 +364,7 @@ def _without_local_history(source):
     skipped = {path.name for path in not_design(source)}
 
     def ignore(directory, names):
-        return [name for name in names if name in skipped] if Path(directory) == source else []
+        return [name for name in names if (name in skipped and Path(directory) == source) or kicad_lock(name)]
     return ignore
 
 
@@ -3693,12 +3706,12 @@ class KiCadProvider:
     def _original_view(self, root, meta):
         """A copy of his project as the work copy was made from it, for looking at only."""
         view = root / 'original-view'
-        if view.is_dir() and design_inventory(view) == meta['hashes']:
+        if view.is_dir() and design_inventory(view) == without_locks(meta['hashes']):
             return view
         shutil.rmtree(view, ignore_errors=True)
         source = Path(meta['source'])
         shutil.copytree(source, view, ignore=_without_local_history(source))
-        if design_inventory(view) != meta['hashes']:
+        if design_inventory(view) != without_locks(meta['hashes']):
             shutil.rmtree(view, ignore_errors=True)
             raise KiCadError('original_changed')
         return view
@@ -4206,6 +4219,7 @@ class KiCadProvider:
 
     def _write_back(self, arguments, recovery):
         root, meta = self._load(arguments['work_copy_id'])
+        hashes = without_locks(meta['hashes'])
         if not self._names_source(arguments['project_dir'], meta['source']):
             # Said, with where it goes (27 Nov: his approved via fix, written back to "P0009", was
             # refused with no reason; the number meant a folder in AL/X's own checkout here).
@@ -4254,7 +4268,7 @@ class KiCadProvider:
                 raise KiCadError('board_not_clean', {'new_faults': new[:20], 'count': len(new)})
 
         temporary = set()
-        expected = dict(meta['hashes'])
+        expected = dict(hashes)
         expected.update(meta.get('exports', {}))
 
         def validate():
@@ -4269,17 +4283,17 @@ class KiCadProvider:
         if not meta.get('library'):
             stray = icloud_copies(copied, root / 'project')
             copied = {name: digest for name, digest in copied.items()
-                      if name in meta['hashes'] or not (name.endswith('.kicad_sch' + GRID_SUFFIX)
-                                                        or name in stray)}
-        changed = sorted((name for name, value in copied.items() if meta['hashes'].get(name) != value),
-                         key=lambda name: (name not in meta['hashes'], name))
+                      if name in hashes or not (name.endswith('.kicad_sch' + GRID_SUFFIX)
+                                                or name in stray)}
+        changed = sorted((name for name, value in copied.items() if hashes.get(name) != value),
+                         key=lambda name: (name not in hashes, name))
         # Any KiCad design file may be written back: a part change edits the
         # schematic as well as the board (2026-11-13, C62 and C66). Anything
         # else, or a file removed, is still refused, and named.
         own = ((lambda name: _library_file(Path(name).parent, Path(name).name)) if meta.get('library')
                else is_design_file)
         other = [name for name in changed if not own(name)]
-        missing = sorted(set(meta['hashes']) - set(copied))
+        missing = sorted(set(hashes) - set(copied))
         if other or missing:
             raise KiCadError('unsupported_project', {
                 'not_design_files': other[:20], 'removed_files': missing[:20]})
@@ -4318,11 +4332,11 @@ class KiCadProvider:
         staged = {}
         try:
             for name in changed:
-                if name in meta['hashes']:
+                if name in hashes:
                     target = backup / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     recovery['backed_up'].append(str(target))
-                    verified_copy(source / name, target, meta['hashes'][name])
+                    verified_copy(source / name, target, hashes[name])
             for name in changed:
                 staged[name] = beside(name, 'stage')
                 verified_copy(root / 'project' / name, staged[name], copied[name])
@@ -4366,12 +4380,12 @@ class KiCadProvider:
                 recovery['conflicts'].append({'original': value, 'reason': error_code,
                     'expected_digest': recovery['write_digests'][value], 'current_digest': digest})
                 recovery['restorations'].append({'original': value,
-                    'backup': str(backup / name) if name in meta['hashes'] else '',
+                    'backup': str(backup / name) if name in hashes else '',
                     'restored': False, 'error': error_code})
             if recovery['written']:
                 recovery['rollback_status'] = 'failed'
             # Include concurrent edits to untouched originals too; never restore those.
-            for name in sorted(set(meta['hashes']) | set(changed)):
+            for name in sorted(set(hashes) | set(changed)):
                 target = source / name
                 try:
                     self._source(target)
@@ -4379,7 +4393,7 @@ class KiCadProvider:
                         different = True
                     else:
                         digest = sha(target) if target.exists() else None
-                        different = digest != meta['hashes'].get(name)
+                        different = digest != hashes.get(name)
                 except (OSError, KiCadError):
                     different = True  # Unreadable state cannot be claimed restored.
                 if different:

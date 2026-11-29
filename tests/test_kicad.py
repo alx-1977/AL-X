@@ -506,6 +506,29 @@ class KiCadTests(unittest.TestCase):
             if name not in ('mm', 'point', 'xy', 'layer'):
                 self.assertIn(name, description)
 
+    def test_a_copy_made_while_his_board_was_open_writes_back_once_it_is_closed(self):
+        """29 Nov: P0009 was open in KiCad when the copy was made; its lock files were
+        recorded, and once KiCad closed every write-back was refused as a changed original."""
+        lock = self.project / '~test.kicad_pcb.lck'
+        lock.write_text('open')
+        result = self.fixed()
+        root = self.storage / 'kicad.nosync' / result['work_copy_id']
+        self.assertFalse((root / 'project' / lock.name).exists())
+        self.assertNotIn(lock.name, json.loads((root / 'metadata.json').read_text())['hashes'])
+        lock.unlink()
+        self.success('write_back_kicad_board', **self.write_args(result))
+
+    def test_a_copy_that_recorded_lock_files_still_writes_back(self):
+        # Copies made before the fix hold the lock files in their records and their project.
+        result = self.fixed()
+        root = self.storage / 'kicad.nosync' / result['work_copy_id']
+        meta = json.loads((root / 'metadata.json').read_text())
+        meta['hashes']['~test.kicad_pcb.lck'] = 'f' * 64
+        (root / 'metadata.json').write_text(json.dumps(meta))
+        (root / 'project' / '~test.kicad_pcb.lck').write_text('open')
+        self.success('write_back_kicad_board', **self.write_args(result))
+        self.assertFalse((self.project / '~test.kicad_pcb.lck').exists())
+
     def test_write_locks_original_inventory_and_revision_refusals(self):
         result = self.fixed()
         args = self.write_args(result)
