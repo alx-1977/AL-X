@@ -36,6 +36,7 @@ from alx.providers.kicad_rf import RF_HELPERS
 from alx.providers.kicad_change import ChangeError, board_state, design_state, plain, set_check, unmet, validate_postconditions
 from alx.providers.kicad_style import label_violations, orientation_violations, placement_warnings, violations
 from alx.providers.kicad_rules import check_layout_rules
+from alx.providers.kicad_rf_feed import rf_feed_findings
 from alx.providers.kicad_errors import errors_to_show
 from alx.providers.kicad_steps import (STEPS, edit_refusal, his_own_steps, original_of, routing_added, fingerprints, parity_mismatches, ready,
                                         shown_mismatch,
@@ -2787,13 +2788,19 @@ class KiCadProvider:
             target.unlink(missing_ok=True)
 
     def _layout_rules(self, board):
-        """Friedl's layout rules on a board; a check that cannot run says so, never passes."""
+        """Friedl's layout rules on a board; a check that cannot run says so, never passes.
+        The antenna feed is measured first (29 Nov: a jogged feed was shown to him as done)."""
         try:
-            return check_layout_rules(board, scratch_root=self.work_root / 'sections',
-                                      kicad_python=self.settings.kicad_python,
-                                      execute_python=self.execute_python)
+            feeds = [{'rule': f['rule'], 'finding': f['text']} for f in rf_feed_findings(board.read_text())]
+        except Exception as error:  # noqa: BLE001 - said, never passed
+            feeds = [{'rule': 'rf_feed_straight', 'not_checked': str(error)[:200]}]
+        try:
+            result = check_layout_rules(board, scratch_root=self.work_root / 'sections',
+                                        kicad_python=self.settings.kicad_python,
+                                        execute_python=self.execute_python)
         except Exception as error:  # noqa: BLE001 - a fact for her, not a failed step
-            return {'findings': [], 'omitted': 0, 'not_checked': str(error)[:200]}
+            result = {'findings': [], 'omitted': 0, 'not_checked': str(error)[:200]}
+        return dict(result, findings=feeds + list(result['findings']))
 
     def _erc(self, root, meta, signatures=None, against_original=False, *, project=None, findings=None, model=None):
         """KiCad's electrical rules check of the copy's schematic, grouped like the DRC.
@@ -3941,6 +3948,7 @@ class KiCadProvider:
             raise KiCadError('arguments_unusable', {'detail': 'he saved an edit in the last KiCad window that is '
                                                     'not in your copy: take_edits first, or open with '
                                                     'discard_saved_edits true if he wants it dropped'})
+        rf_feed = self._rf_feed_refusal(root, meta, arguments) if what == 'board' else None
         for viewer in self._viewers:
             with suppress(Exception):
                 viewer.terminate()
@@ -3984,7 +3992,32 @@ class KiCadProvider:
         self._save_metadata(root, meta)
         return {'opened': [str(path) for path in files],
                 'windows': (['current (his design)'] if len(files) == 2 else []) + ['amended (your copy)'],
-                'screenshot': str(shot) if shot.is_file() else ''}
+                'screenshot': str(shot) if shot.is_file() else '', **({'rf_feed': rf_feed} if rf_feed else {})}
+
+    def _rf_feed_refusal(self, root, meta, arguments):
+        """A board is not shown to him with an antenna feed that turns, or a shunt off its line, that
+        his original did not have, unless she says why it cannot be straight; he is then told (29 Nov:
+        the PA.760.A, pushed sideways by too wide a clearance, was shown with its feed jogged and
+        C97 off the line)."""
+        board = Path(meta['board']).name
+        found = rf_feed_findings((root / 'project' / board).read_text())
+        if not found:
+            return None
+        try:
+            his = {f['key'] for f in rf_feed_findings((self._original_view(root, meta) / board).read_text())}
+        except (KiCadError, OSError):
+            his = set()
+        new = [f['text'] for f in found if f['key'] not in his]
+        if not new:
+            return None
+        reason = arguments.get('rf_feed_reason')
+        if not isinstance(reason, str) or not reason.strip():
+            raise KiCadError('arguments_unusable', {
+                'detail': 'the antenna feed is not one straight line: move the parts (or what pushed them '
+                          'there) so it is, then show him; only if it cannot be straight, open with '
+                          'rf_feed_reason saying why, and tell him', 'rf_feed': new})
+        return {'findings': new, 'reason': reason.strip()[:400],
+                'tell_him': 'say this to Friedl before he approves: the feed is not straight, and why'}
 
     @staticmethod
     def _saved_in_view(folder, view):

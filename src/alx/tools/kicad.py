@@ -592,9 +592,14 @@ OPEN_IN_KICAD = CapabilityDefinition('open_in_kicad',
     'brings it into your copy); windows from an earlier call are closed first. A screenshot of his screen comes back as a path: look at it before you say anything '
     'about it. This is how each step of a board job (schematic, placement, routing) is shown to '
     'him. If he saved an edit in the last window that is not in your copy, a new window is refused '
-    'until you take_edits, or he says to drop it (discard_saved_edits true).',
-    obj({'work_copy_id': S, 'what': S, 'beside_original': B, 'discard_saved_edits': B}, ('work_copy_id', 'what')),
-    obj({'opened': array(S), 'windows': array(S), 'screenshot': S}, ('opened', 'windows', 'screenshot')),
+    'until you take_edits, or he says to drop it (discard_saved_edits true). A board whose antenna feed '
+    'turns, or has a shunt part off its line, is refused until it is straight; only if it cannot be, '
+    'rf_feed_reason says why, and rf_feed comes back for you to tell him.',
+    obj({'work_copy_id': S, 'what': S, 'beside_original': B, 'discard_saved_edits': B, 'rf_feed_reason': S},
+        ('work_copy_id', 'what')),
+    obj({'opened': array(S), 'windows': array(S), 'screenshot': S,
+         'rf_feed': obj({'findings': array(S), 'reason': S, 'tell_him': S})},
+        ('opened', 'windows', 'screenshot')),
     SideEffect.NONE, FAILURES)
 
 TAKE_EDITS = CapabilityDefinition('take_edits',

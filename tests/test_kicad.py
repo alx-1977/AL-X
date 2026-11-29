@@ -1581,6 +1581,32 @@ p.write_text(p.read_text().replace('(net 2 "B")', '(net 1 "A")'))
         self.success('open_in_kicad', work_copy_id=checked['work_copy_id'], what='board')
         self.assertEqual(len(closed), 3)
 
+    def test_a_board_with_a_jogged_antenna_feed_is_not_shown_without_a_reason(self):
+        """29 Nov: the PA.760.A was shown to him with its feed jogged and C97 off the line."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_kicad_rf_feed import board as rf_board
+        checked = self.check()
+        provider = self.runtime.provider
+        provider.render_folder = self.root / 'renders'
+        provider.viewer_settle_seconds = 0
+        provider.open_viewer = lambda what, path, index: type('V', (), {'terminate': lambda self: None})()
+        provider.capture_screen = lambda target: Path(target).write_bytes(b'png')
+        root = provider.work_root / checked['work_copy_id']
+        name = json.loads((root / 'metadata.json').read_text())['board']
+        (root / 'project' / name).write_text(rf_board(antenna_x=138.57, c1_x=138.57, c97=(143.5, 136.9),
+                                                      l1_x=139.47))
+        refused = self.call('open_in_kicad', work_copy_id=checked['work_copy_id'], what='board')
+        self.assertIn('not one straight line', refused.failure['recovery']['detail'])
+        self.assertEqual(len(refused.failure['recovery']['rf_feed']), 2)
+        shown = self.success('open_in_kicad', work_copy_id=checked['work_copy_id'], what='board',
+                             rf_feed_reason='the switch pin faces away from the antenna')
+        self.assertEqual(shown['rf_feed']['reason'], 'the switch pin faces away from the antenna')
+        self.assertEqual(len(shown['rf_feed']['findings']), 2)
+        # Straightened, it is shown with nothing to say.
+        (root / 'project' / name).write_text(rf_board(antenna_x=142.05, c1_x=142.05))
+        self.assertNotIn('rf_feed', self.success('open_in_kicad', work_copy_id=checked['work_copy_id'],
+                                                 what='board'))
+
     def test_his_edit_saved_in_the_kicad_window_is_taken_into_her_copy(self):
         """17 Nov: he placed parts his way in the window and wanted her to go on from there."""
         checked = self.check()
