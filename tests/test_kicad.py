@@ -506,6 +506,43 @@ class KiCadTests(unittest.TestCase):
             if name not in ('mm', 'point', 'xy', 'layer'):
                 self.assertIn(name, description)
 
+    def test_a_copy_made_while_his_board_was_open_writes_back_once_it_is_closed(self):
+        """29 Nov: P0009 was open in KiCad when the copy was made; its lock files were
+        recorded, and once KiCad closed every write-back was refused as a changed original."""
+        lock = self.project / '~test.kicad_pcb.lck'
+        lock.write_text('open')
+        result = self.fixed()
+        root = self.storage / 'kicad.nosync' / result['work_copy_id']
+        self.assertFalse((root / 'project' / lock.name).exists())
+        self.assertNotIn(lock.name, json.loads((root / 'metadata.json').read_text())['hashes'])
+        lock.unlink()
+        self.success('write_back_kicad_board', **self.write_args(result))
+
+    def test_a_copy_that_recorded_lock_files_still_writes_back(self):
+        # Copies made before the fix hold the lock files in their records and their project.
+        result = self.fixed()
+        root = self.storage / 'kicad.nosync' / result['work_copy_id']
+        meta = json.loads((root / 'metadata.json').read_text())
+        meta['hashes']['~test.kicad_pcb.lck'] = 'f' * 64
+        (root / 'metadata.json').write_text(json.dumps(meta))
+        (root / 'project' / '~test.kicad_pcb.lck').write_text('open')
+        self.success('write_back_kicad_board', **self.write_args(result))
+        self.assertFalse((self.project / '~test.kicad_pcb.lck').exists())
+
+    def test_a_copy_recorded_before_keepouts_were_placement_gets_its_originals_keepouts(self):
+        # Review of #257: its record has no keepouts; they are read from his original as it was.
+        from alx.providers.kicad_steps import keepouts_digest, rule_areas
+        checked = self.check()
+        provider = self.runtime.provider
+        root, meta = provider._load(checked['work_copy_id'])
+        recorded = dict(meta['original_steps'])
+        self.assertIn('keepouts', recorded)
+        recorded.pop('keepouts')
+        (root / 'metadata.json').write_text(json.dumps(dict(meta, original_steps=recorded)))
+        root, meta = provider._load(checked['work_copy_id'])
+        board = (self.project / meta['board']).read_text()
+        self.assertEqual(provider._original_steps(root, meta)['keepouts'], keepouts_digest(rule_areas(board)))
+
     def test_write_locks_original_inventory_and_revision_refusals(self):
         result = self.fixed()
         args = self.write_args(result)
@@ -1580,6 +1617,32 @@ p.write_text(p.read_text().replace('(net 2 "B")', '(net 1 "A")'))
         # The windows of an earlier call are closed first.
         self.success('open_in_kicad', work_copy_id=checked['work_copy_id'], what='board')
         self.assertEqual(len(closed), 3)
+
+    def test_a_board_with_a_jogged_antenna_feed_is_not_shown_without_a_reason(self):
+        """29 Nov: the PA.760.A was shown to him with its feed jogged and C97 off the line."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_kicad_rf_feed import board as rf_board
+        checked = self.check()
+        provider = self.runtime.provider
+        provider.render_folder = self.root / 'renders'
+        provider.viewer_settle_seconds = 0
+        provider.open_viewer = lambda what, path, index: type('V', (), {'terminate': lambda self: None})()
+        provider.capture_screen = lambda target: Path(target).write_bytes(b'png')
+        root = provider.work_root / checked['work_copy_id']
+        name = json.loads((root / 'metadata.json').read_text())['board']
+        (root / 'project' / name).write_text(rf_board(antenna_x=138.57, c1_x=138.57, c97=(143.5, 136.9),
+                                                      l1_x=139.47))
+        refused = self.call('open_in_kicad', work_copy_id=checked['work_copy_id'], what='board')
+        self.assertIn('not one straight line', refused.failure['recovery']['detail'])
+        self.assertEqual(len(refused.failure['recovery']['rf_feed']), 2)
+        shown = self.success('open_in_kicad', work_copy_id=checked['work_copy_id'], what='board',
+                             rf_feed_reason='the switch pin faces away from the antenna')
+        self.assertEqual(shown['rf_feed']['reason'], 'the switch pin faces away from the antenna')
+        self.assertEqual(len(shown['rf_feed']['findings']), 2)
+        # Straightened, it is shown with nothing to say.
+        (root / 'project' / name).write_text(rf_board(antenna_x=142.05, c1_x=142.05))
+        self.assertNotIn('rf_feed', self.success('open_in_kicad', work_copy_id=checked['work_copy_id'],
+                                                 what='board'))
 
     def test_his_edit_saved_in_the_kicad_window_is_taken_into_her_copy(self):
         """17 Nov: he placed parts his way in the window and wanted her to go on from there."""

@@ -54,6 +54,106 @@ class RoutingAdded(unittest.TestCase):
             after.write_text(BOARD % "")  # copper removed only
             self.assertFalse(routing_added(before, after))
 
+    def test_a_keepout_added_at_placement_is_not_routing(self) -> None:
+        """29 Nov: the PA.760.A's datasheet clearance, added with the part, read as routing begun;
+        the placement was refused for its connections still to route."""
+        from alx.providers.kicad_steps import edit_refusal
+        keepout = (' (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "k") (name "AE1 clearance")'
+                   ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                   ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
+        pour = keepout.replace(' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                               ' (footprints allowed))', '').replace('(net 0) (net_name "")', '(net 1) (net_name "GND")')
+        with tempfile.TemporaryDirectory() as folder:
+            before, after = Path(folder, "a.kicad_pcb"), Path(folder, "b.kicad_pcb")
+            before.write_text(BOARD % (TRACK % "1"))
+            after.write_text(BOARD % (TRACK % "1" + keepout))
+            self.assertFalse(routing_added(before, after))
+            after.write_text(BOARD % (TRACK % "1" + pour))   # a copper pour is routing
+            self.assertTrue(routing_added(before, after))
+        steps = {"schematic": "s", "placement": "p", "routing": "r"}
+        was = dict(steps, copper={"t": 1}, rule_areas={})
+        now = dict(steps, placement="p2", copper={"t": 1, "k": 1}, rule_areas={"k": 1})
+        approvals = {"schematic": {"schematic": "s"}}
+        self.assertIsNone(edit_refusal(was, now, steps, approvals))
+        poured = dict(now, rule_areas={})
+        self.assertEqual(edit_refusal(was, poured, steps, approvals)["needs"], "placement")
+
+    def test_a_keepout_alone_leaves_routing_unchanged(self) -> None:
+        # Review of #257: with no part moved, a keepout read as routing changed and needed his approval.
+        from alx.providers.kicad_steps import fingerprints, original_of, step_status
+        keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
+                   ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                   ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
+        with tempfile.TemporaryDirectory() as folder:
+            board = Path(folder, "b.kicad_pcb")
+            board.write_text(BOARD % (TRACK % "1"))
+            original = original_of(fingerprints(Path(folder), "b.kicad_pcb"))
+            legacy = dict(original, routing=fingerprints(Path(folder), "b.kicad_pcb")["routing_with_keepouts"])
+            board.write_text(BOARD % (TRACK % "1" + keepout))
+            now = fingerprints(Path(folder), "b.kicad_pcb")
+            self.assertEqual(step_status(original, {}, now)["routing"], "unchanged")
+            self.assertEqual(now["routing"], original["routing"])
+            self.assertEqual(step_status(original, {}, now)["placement"], "needs_approval")
+            # An original recorded with keepouts counted still reads as unchanged while it is.
+            board.write_text(BOARD % (TRACK % "1"))
+            self.assertEqual(step_status(legacy, {}, fingerprints(Path(folder), "b.kicad_pcb"))["routing"],
+                             "unchanged")
+
+
+    def test_a_keepout_changed_after_his_approval_needs_it_again(self) -> None:
+        # Review of #257: an antenna clearance shrunk after he approved the board was written back unseen.
+        from alx.providers.kicad_steps import STEPS, fingerprints, original_of, ready, step_status
+        keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
+                   ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                   ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
+        with tempfile.TemporaryDirectory() as folder:
+            board, here = Path(folder, "b.kicad_pcb"), Path(folder)
+            board.write_text(BOARD % (TRACK % "1"))
+            original = original_of(fingerprints(here, "b.kicad_pcb"))
+            board.write_text(BOARD % (TRACK % "1" + keepout))
+            seen = fingerprints(here, "b.kicad_pcb")
+            approvals = {step: {name: seen[name] for name in STEPS[:index + 1]} for index, step in enumerate(STEPS)}
+            self.assertEqual(set(step_status(original, approvals, seen).values()), {"approved", "unchanged"})
+            # The same approvals as recorded before #257: keepouts in routing, placement footprints only.
+            legacy = {step: dict(record, **({"placement": seen["placement_footprints"]} if "placement" in record else {}),
+                                 **({"routing": seen["routing_with_keepouts"]} if "routing" in record else {}))
+                      for step, record in approvals.items()}
+            self.assertIn(step_status(original, legacy, seen)["placement"], ("approved", "unchanged"))
+            board.write_text(BOARD % (TRACK % "1" + keepout.replace("(xy 5 5) (xy 0 5)", "(xy 2 2) (xy 0 2)")))
+            shrunk = fingerprints(here, "b.kicad_pcb")
+            # Moved after his approval: shown again with the routing for his sign-off (D-082b).
+            for records in (approvals, legacy):
+                status = step_status(original, records, shrunk)
+                self.assertIn(status["placement"], ("adjusted", "needs_approval"))
+                self.assertFalse(ready(status, "routing"), status)
+
+
+    def test_an_older_copy_with_keepouts_still_takes_routing(self) -> None:
+        # Review of #257: on a copy recorded before keepouts were placement, a track added after
+        # his placement approval made the unchanged placement read as changed, and was refused.
+        from alx.providers.kicad_steps import fingerprints, edit_refusal, step_status
+        keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
+                   ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                   ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
+        with tempfile.TemporaryDirectory() as folder:
+            board, here = Path(folder, "b.kicad_pcb"), Path(folder)
+            board.write_text(BOARD % keepout)
+            was = fingerprints(here, "b.kicad_pcb")
+            # As recorded before #257: placement footprints only, routing with keepouts, no keepouts kept.
+            original = {"schematic": was["schematic"], "placement": was["placement_footprints"],
+                        "routing": was["routing_with_keepouts"]}
+            approvals = {"schematic": {"schematic": was["schematic"]}}
+            board.write_text(BOARD % (keepout + TRACK % "1"))
+            now = fingerprints(here, "b.kicad_pcb")
+            self.assertEqual(step_status(original, approvals, now)["placement"], "needs_approval")
+            # The provider adds his original's keepouts to such a record; then it holds.
+            original["keepouts"] = was["keepouts"]
+            self.assertEqual(step_status(original, approvals, now)["placement"], "unchanged")
+            self.assertIsNone(edit_refusal(was, now, original, approvals))
+            board.write_text(BOARD % (keepout.replace("(xy 5 5) (xy 0 5)", "(xy 2 2) (xy 0 2)") + TRACK % "1"))
+            self.assertEqual(step_status(original, approvals, fingerprints(here, "b.kicad_pcb"))["placement"],
+                             "needs_approval")
+
 
 class Datasheets(unittest.TestCase):
     def setUp(self) -> None:

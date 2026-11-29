@@ -36,9 +36,10 @@ from alx.providers.kicad_rf import RF_HELPERS
 from alx.providers.kicad_change import ChangeError, board_state, design_state, plain, set_check, unmet, validate_postconditions
 from alx.providers.kicad_style import label_violations, orientation_violations, placement_warnings, violations
 from alx.providers.kicad_rules import check_layout_rules
+from alx.providers.kicad_rf_feed import rf_feed_findings
 from alx.providers.kicad_errors import errors_to_show
 from alx.providers.kicad_steps import (STEPS, edit_refusal, his_own_steps, original_of, routing_added, fingerprints, parity_mismatches, ready,
-                                        shown_mismatch,
+                                        keepouts_digest, rule_areas, shown_mismatch,
                                       step_status)
 from alx.providers.reference_file import reference_path, read_reference, archive_entries, read_bytes, credential_path
 from alx.providers.coding_process import KICAD_CLI_UNAVAILABLE_ERRORS, KICAD_CLI_TIMEOUT
@@ -247,9 +248,22 @@ def script_hint(stderr):
     return ''
 
 
+def kicad_lock(name):
+    """A lock file KiCad keeps beside a file while it is open (~board.kicad_pcb.lck)."""
+    base = Path(name).name
+    return base.startswith('~') and base.endswith('.lck')
+
+
+def without_locks(hashes):
+    """An inventory without KiCad's lock files. On 29 Nov a copy made while his
+    board was open recorded them, and once KiCad closed every write-back of it was
+    refused as a changed original; an open board is refused on its own (board_open)."""
+    return {name: digest for name, digest in hashes.items() if not kicad_lock(name)}
+
+
 def design_inventory(source, *, exclude=frozenset()):
     """A design folder's inventory without what KiCad keeps beside the design."""
-    return inventory(source, exclude={*exclude, *not_design(source)})
+    return without_locks(inventory(source, exclude={*exclude, *not_design(source)}))
 
 
 _LIBRARY_SKIPPED = frozenset({'.git', '__pycache__', 'cache', 'node_modules'})
@@ -350,7 +364,7 @@ def _without_local_history(source):
     skipped = {path.name for path in not_design(source)}
 
     def ignore(directory, names):
-        return [name for name in names if name in skipped] if Path(directory) == source else []
+        return [name for name in names if (name in skipped and Path(directory) == source) or kicad_lock(name)]
     return ignore
 
 
@@ -2787,13 +2801,19 @@ class KiCadProvider:
             target.unlink(missing_ok=True)
 
     def _layout_rules(self, board):
-        """Friedl's layout rules on a board; a check that cannot run says so, never passes."""
+        """Friedl's layout rules on a board; a check that cannot run says so, never passes.
+        The antenna feed is measured first (29 Nov: a jogged feed was shown to him as done)."""
         try:
-            return check_layout_rules(board, scratch_root=self.work_root / 'sections',
-                                      kicad_python=self.settings.kicad_python,
-                                      execute_python=self.execute_python)
+            feeds = [{'rule': f['rule'], 'finding': f['text']} for f in rf_feed_findings(board.read_text())]
+        except Exception as error:  # noqa: BLE001 - said, never passed
+            feeds = [{'rule': 'rf_feed_straight', 'not_checked': str(error)[:200]}]
+        try:
+            result = check_layout_rules(board, scratch_root=self.work_root / 'sections',
+                                        kicad_python=self.settings.kicad_python,
+                                        execute_python=self.execute_python)
         except Exception as error:  # noqa: BLE001 - a fact for her, not a failed step
-            return {'findings': [], 'omitted': 0, 'not_checked': str(error)[:200]}
+            result = {'findings': [], 'omitted': 0, 'not_checked': str(error)[:200]}
+        return dict(result, findings=feeds + list(result['findings']))
 
     def _erc(self, root, meta, signatures=None, against_original=False, *, project=None, findings=None, model=None):
         """KiCad's electrical rules check of the copy's schematic, grouped like the DRC.
@@ -3607,7 +3627,14 @@ class KiCadProvider:
         # Copies made before D-082 have none recorded; their original is
         # still his project, which write-back proves unchanged.
         if meta.get('original_steps'):
-            return meta['original_steps']
+            steps = dict(meta['original_steps'])
+            if 'keepouts' not in steps:
+                # Recorded before #257: his original's keepouts, from the copy of it as it was.
+                with suppress(KiCadError, OSError):
+                    view = root / 'original-view'
+                    board = (view if (view / meta['board']).is_file() else self._original_view(root, meta)) / meta['board']
+                    steps['keepouts'] = keepouts_digest(rule_areas(board.read_text()))
+            return steps
         return original_of(fingerprints(Path(meta['source']), meta['board']))
 
     def _step_status(self, root, meta):
@@ -3686,12 +3713,12 @@ class KiCadProvider:
     def _original_view(self, root, meta):
         """A copy of his project as the work copy was made from it, for looking at only."""
         view = root / 'original-view'
-        if view.is_dir() and design_inventory(view) == meta['hashes']:
+        if view.is_dir() and design_inventory(view) == without_locks(meta['hashes']):
             return view
         shutil.rmtree(view, ignore_errors=True)
         source = Path(meta['source'])
         shutil.copytree(source, view, ignore=_without_local_history(source))
-        if design_inventory(view) != meta['hashes']:
+        if design_inventory(view) != without_locks(meta['hashes']):
             shutil.rmtree(view, ignore_errors=True)
             raise KiCadError('original_changed')
         return view
@@ -3941,6 +3968,7 @@ class KiCadProvider:
             raise KiCadError('arguments_unusable', {'detail': 'he saved an edit in the last KiCad window that is '
                                                     'not in your copy: take_edits first, or open with '
                                                     'discard_saved_edits true if he wants it dropped'})
+        rf_feed = self._rf_feed_refusal(root, meta, arguments) if what == 'board' else None
         for viewer in self._viewers:
             with suppress(Exception):
                 viewer.terminate()
@@ -3984,7 +4012,32 @@ class KiCadProvider:
         self._save_metadata(root, meta)
         return {'opened': [str(path) for path in files],
                 'windows': (['current (his design)'] if len(files) == 2 else []) + ['amended (your copy)'],
-                'screenshot': str(shot) if shot.is_file() else ''}
+                'screenshot': str(shot) if shot.is_file() else '', **({'rf_feed': rf_feed} if rf_feed else {})}
+
+    def _rf_feed_refusal(self, root, meta, arguments):
+        """A board is not shown to him with an antenna feed that turns, or a shunt off its line, that
+        his original did not have, unless she says why it cannot be straight; he is then told (29 Nov:
+        the PA.760.A, pushed sideways by too wide a clearance, was shown with its feed jogged and
+        C97 off the line)."""
+        board = Path(meta['board']).name
+        found = rf_feed_findings((root / 'project' / board).read_text())
+        if not found:
+            return None
+        try:
+            his = {f['key'] for f in rf_feed_findings((self._original_view(root, meta) / board).read_text())}
+        except (KiCadError, OSError):
+            his = set()
+        new = [f['text'] for f in found if f['key'] not in his]
+        if not new:
+            return None
+        reason = arguments.get('rf_feed_reason')
+        if not isinstance(reason, str) or not reason.strip():
+            raise KiCadError('arguments_unusable', {
+                'detail': 'the antenna feed is not one straight line: move the parts (or what pushed them '
+                          'there) so it is, then show him; only if it cannot be straight, open with '
+                          'rf_feed_reason saying why, and tell him', 'rf_feed': new})
+        return {'findings': new, 'reason': reason.strip()[:400],
+                'tell_him': 'say this to Friedl before he approves: the feed is not straight, and why'}
 
     @staticmethod
     def _saved_in_view(folder, view):
@@ -4173,6 +4226,7 @@ class KiCadProvider:
 
     def _write_back(self, arguments, recovery):
         root, meta = self._load(arguments['work_copy_id'])
+        hashes = without_locks(meta['hashes'])
         if not self._names_source(arguments['project_dir'], meta['source']):
             # Said, with where it goes (27 Nov: his approved via fix, written back to "P0009", was
             # refused with no reason; the number meant a folder in AL/X's own checkout here).
@@ -4190,11 +4244,13 @@ class KiCadProvider:
             # A placed board with no copper she added goes back for him to route (25 Nov: Friedl routes
             # for now; placement write-back was refused for want of a routing approval).
             # Copper removed after his placement approval still needs his routing approval (review of #247).
-            copper = fingerprints(root / 'project', meta['board'])['routing']
+            now = fingerprints(root / 'project', meta['board'])
             seen = ((meta.get('approvals') or {}).get('placement') or {}).get('routing_seen')
+            # Either digest: originals recorded before #257 counted keepouts as copper.
             placed_only = (all(status[step] in ('unchanged', 'approved') for step in ('schematic', 'placement'))
                            and not (meta.get('approvals') or {}).get('routing_due')
-                           and copper in (self._original_steps(root, meta)['routing'], seen))
+                           and {now['routing'], now['routing_with_keepouts']}
+                           & {self._original_steps(root, meta)['routing'], seen})
             if not ready(status, 'routing') and not placed_only:
                 raise KiCadError('step_not_approved', {
                     'needs': next(step for step in STEPS if status[step] not in ('unchanged', 'approved')),
@@ -4221,7 +4277,7 @@ class KiCadProvider:
                 raise KiCadError('board_not_clean', {'new_faults': new[:20], 'count': len(new)})
 
         temporary = set()
-        expected = dict(meta['hashes'])
+        expected = dict(hashes)
         expected.update(meta.get('exports', {}))
 
         def validate():
@@ -4236,17 +4292,17 @@ class KiCadProvider:
         if not meta.get('library'):
             stray = icloud_copies(copied, root / 'project')
             copied = {name: digest for name, digest in copied.items()
-                      if name in meta['hashes'] or not (name.endswith('.kicad_sch' + GRID_SUFFIX)
-                                                        or name in stray)}
-        changed = sorted((name for name, value in copied.items() if meta['hashes'].get(name) != value),
-                         key=lambda name: (name not in meta['hashes'], name))
+                      if name in hashes or not (name.endswith('.kicad_sch' + GRID_SUFFIX)
+                                                or name in stray)}
+        changed = sorted((name for name, value in copied.items() if hashes.get(name) != value),
+                         key=lambda name: (name not in hashes, name))
         # Any KiCad design file may be written back: a part change edits the
         # schematic as well as the board (2026-11-13, C62 and C66). Anything
         # else, or a file removed, is still refused, and named.
         own = ((lambda name: _library_file(Path(name).parent, Path(name).name)) if meta.get('library')
                else is_design_file)
         other = [name for name in changed if not own(name)]
-        missing = sorted(set(meta['hashes']) - set(copied))
+        missing = sorted(set(hashes) - set(copied))
         if other or missing:
             raise KiCadError('unsupported_project', {
                 'not_design_files': other[:20], 'removed_files': missing[:20]})
@@ -4285,11 +4341,11 @@ class KiCadProvider:
         staged = {}
         try:
             for name in changed:
-                if name in meta['hashes']:
+                if name in hashes:
                     target = backup / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     recovery['backed_up'].append(str(target))
-                    verified_copy(source / name, target, meta['hashes'][name])
+                    verified_copy(source / name, target, hashes[name])
             for name in changed:
                 staged[name] = beside(name, 'stage')
                 verified_copy(root / 'project' / name, staged[name], copied[name])
@@ -4333,12 +4389,12 @@ class KiCadProvider:
                 recovery['conflicts'].append({'original': value, 'reason': error_code,
                     'expected_digest': recovery['write_digests'][value], 'current_digest': digest})
                 recovery['restorations'].append({'original': value,
-                    'backup': str(backup / name) if name in meta['hashes'] else '',
+                    'backup': str(backup / name) if name in hashes else '',
                     'restored': False, 'error': error_code})
             if recovery['written']:
                 recovery['rollback_status'] = 'failed'
             # Include concurrent edits to untouched originals too; never restore those.
-            for name in sorted(set(meta['hashes']) | set(changed)):
+            for name in sorted(set(hashes) | set(changed)):
                 target = source / name
                 try:
                     self._source(target)
@@ -4346,7 +4402,7 @@ class KiCadProvider:
                         different = True
                     else:
                         digest = sha(target) if target.exists() else None
-                        different = digest != meta['hashes'].get(name)
+                        different = digest != hashes.get(name)
                 except (OSError, KiCadError):
                     different = True  # Unreadable state cannot be claimed restored.
                 if different:
