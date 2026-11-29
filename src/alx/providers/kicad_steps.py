@@ -71,12 +71,26 @@ def board_steps(board_text: str):
     return _digest(places), copper
 
 
+def rule_areas(board_text: str) -> Counter:
+    """The board's keepout areas, counted as board_steps counts copper. A keepout is no copper:
+    29 Nov, the PA.760.A's datasheet clearance added at placement read as routing begun, and the
+    placement could not be saved with its connections still to route."""
+    from alx.providers.kicad import sexpr
+    tree = sexpr(board_text)
+    return Counter(_canonical(node) for node in tree.children
+                   if hasattr(node, 'children') and node.name == 'zone' and node.named('keepout'))
+
+
 def routing_added(before: Path, after: Path) -> bool:
-    """Whether a board gained copper (tracks, arcs, vias, zones, copper shapes) between two files."""
+    """Whether a board gained copper (tracks, arcs, vias, zones, copper shapes; not keepout
+    areas) between two files."""
     if not after.is_file():
         return False
-    old = board_steps(before.read_text())[1] if before.is_file() else Counter()
-    return bool(board_steps(after.read_text())[1] - old)
+    old_text = before.read_text() if before.is_file() else ''
+    new_text = after.read_text()
+    old = board_steps(old_text)[1] if old_text else Counter()
+    added = board_steps(new_text)[1] - old
+    return bool(added - (rule_areas(new_text) - (rule_areas(old_text) if old_text else Counter())))
 
 
 def fingerprints(project: Path, board_name: str) -> dict:
@@ -98,6 +112,7 @@ def fingerprints(project: Path, board_name: str) -> dict:
     placement, copper = board_steps(board.read_text()) if board.is_file() else (_digest([]), Counter())
     return {'schematic': _digest(schematics), 'placement': placement,
             'routing': _digest(sorted(copper.items())), 'copper': dict(copper),
+            'rule_areas': dict(rule_areas(board.read_text())) if board.is_file() else {},
             'schematic_with_copies': with_copies}
 
 
@@ -181,6 +196,8 @@ def edit_refusal(before: dict, after: dict, original: dict, approvals: dict):
     """
     status = step_status(original, approvals, after)
     added = Counter(after['copper']) - Counter(before['copper'])
+    # A keepout added at placement is the part's clearance, not routing.
+    added -= Counter(after.get('rule_areas') or {}) - Counter(before.get('rule_areas') or {})
     removed = Counter(before['copper']) - Counter(after['copper'])
     if added and not ready(status, 'placement'):
         return {'needs': 'schematic' if not ready(status, 'schematic') else 'placement',
