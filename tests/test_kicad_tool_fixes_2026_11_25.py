@@ -128,6 +128,33 @@ class RoutingAdded(unittest.TestCase):
                 self.assertFalse(ready(status, "routing"), status)
 
 
+    def test_an_older_copy_with_keepouts_still_takes_routing(self) -> None:
+        # Review of #257: on a copy recorded before keepouts were placement, a track added after
+        # his placement approval made the unchanged placement read as changed, and was refused.
+        from alx.providers.kicad_steps import fingerprints, edit_refusal, step_status
+        keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
+                   ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                   ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
+        with tempfile.TemporaryDirectory() as folder:
+            board, here = Path(folder, "b.kicad_pcb"), Path(folder)
+            board.write_text(BOARD % keepout)
+            was = fingerprints(here, "b.kicad_pcb")
+            # As recorded before #257: placement footprints only, routing with keepouts, no keepouts kept.
+            original = {"schematic": was["schematic"], "placement": was["placement_footprints"],
+                        "routing": was["routing_with_keepouts"]}
+            approvals = {"schematic": {"schematic": was["schematic"]}}
+            board.write_text(BOARD % (keepout + TRACK % "1"))
+            now = fingerprints(here, "b.kicad_pcb")
+            self.assertEqual(step_status(original, approvals, now)["placement"], "needs_approval")
+            # The provider adds his original's keepouts to such a record; then it holds.
+            original["keepouts"] = was["keepouts"]
+            self.assertEqual(step_status(original, approvals, now)["placement"], "unchanged")
+            self.assertIsNone(edit_refusal(was, now, original, approvals))
+            board.write_text(BOARD % (keepout.replace("(xy 5 5) (xy 0 5)", "(xy 2 2) (xy 0 2)") + TRACK % "1"))
+            self.assertEqual(step_status(original, approvals, fingerprints(here, "b.kicad_pcb"))["placement"],
+                             "needs_approval")
+
+
 class Datasheets(unittest.TestCase):
     def setUp(self) -> None:
         datasheet_fetch._NEXAR_SPENT.clear()

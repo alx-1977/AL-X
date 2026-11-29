@@ -78,7 +78,7 @@ class StepCheckIgnoresICloudCopies(unittest.TestCase):
 
     def test_the_original_keeps_only_the_steps(self):
         self.assertEqual(set(original_of(fingerprints(self.project, 'board.kicad_pcb'))),
-                         {'schematic', 'placement', 'routing'})
+                         {'schematic', 'placement', 'routing', 'keepouts'})  # keepouts: review of #257
 
 class WorkCopiesOutOfICloud(unittest.TestCase):
     def setUp(self):

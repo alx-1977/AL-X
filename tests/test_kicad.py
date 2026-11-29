@@ -529,6 +529,20 @@ class KiCadTests(unittest.TestCase):
         self.success('write_back_kicad_board', **self.write_args(result))
         self.assertFalse((self.project / '~test.kicad_pcb.lck').exists())
 
+    def test_a_copy_recorded_before_keepouts_were_placement_gets_its_originals_keepouts(self):
+        # Review of #257: its record has no keepouts; they are read from his original as it was.
+        from alx.providers.kicad_steps import keepouts_digest, rule_areas
+        checked = self.check()
+        provider = self.runtime.provider
+        root, meta = provider._load(checked['work_copy_id'])
+        recorded = dict(meta['original_steps'])
+        self.assertIn('keepouts', recorded)
+        recorded.pop('keepouts')
+        (root / 'metadata.json').write_text(json.dumps(dict(meta, original_steps=recorded)))
+        root, meta = provider._load(checked['work_copy_id'])
+        board = (self.project / meta['board']).read_text()
+        self.assertEqual(provider._original_steps(root, meta)['keepouts'], keepouts_digest(rule_areas(board)))
+
     def test_write_locks_original_inventory_and_revision_refusals(self):
         result = self.fixed()
         args = self.write_args(result)

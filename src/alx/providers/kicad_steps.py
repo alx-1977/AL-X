@@ -81,6 +81,10 @@ def rule_areas(board_text: str) -> Counter:
                    if hasattr(node, 'children') and node.name == 'zone' and node.named('keepout'))
 
 
+def keepouts_digest(areas: Counter) -> str:
+    return _digest(sorted(areas.items()))
+
+
 def routing_added(before: Path, after: Path) -> bool:
     """Whether a board gained copper (tracks, arcs, vias, zones, copper shapes; not keepout
     areas) between two files."""
@@ -121,22 +125,25 @@ def fingerprints(project: Path, board_name: str) -> dict:
     return {'schematic': _digest(schematics), 'placement': placement, 'placement_footprints': footprints_only,
             'routing': _digest(sorted((copper - areas).items())), 'copper': dict(copper),
             'routing_with_keepouts': _digest(sorted(copper.items())),
-            'rule_areas': dict(areas), 'schematic_with_copies': with_copies}
+            'rule_areas': dict(areas), 'keepouts': keepouts_digest(areas),
+            'schematic_with_copies': with_copies}
 
 
 def original_of(steps: dict) -> dict:
-    """The fingerprints a work copy keeps as its original: the steps alone."""
-    return {name: steps[name] for name in STEPS}
+    """The fingerprints a work copy keeps as its original: the steps, and its keepouts."""
+    return {**{name: steps[name] for name in STEPS}, 'keepouts': steps['keepouts']}
 
 
 def step_status(original: dict, approvals: dict, current: dict) -> dict:
     """Each step: unchanged, approved, or needs_approval; a step needs every one before it."""
     # Records from before #257 counted keepouts as routing, and placement as footprints only. Such a
-    # placement stands only while the keepouts are as one of those records saw them.
-    legacy = {current.get('routing_with_keepouts')} & {
-        value for value in [original.get('routing')] + [
-            (approvals.get(step) or {}).get(key) for step in STEPS for key in ('routing', 'routing_seen')]
-        if isinstance(value, str)}
+    # placement stands only while the keepouts are as his original had them, or as a record saw them
+    # (review of #257: tracks added later must not undo it).
+    legacy = (original.get('keepouts') is not None and original['keepouts'] == current.get('keepouts')) or bool(
+        {current.get('routing_with_keepouts')} & {
+            value for value in [original.get('routing')] + [
+                (approvals.get(step) or {}).get(key) for step in STEPS for key in ('routing', 'routing_seen')]
+            if isinstance(value, str)})
 
     def same(name, stored):
         # A schematic recorded before 26 Nov may include iCloud's copies (see fingerprints).

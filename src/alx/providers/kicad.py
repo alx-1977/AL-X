@@ -39,7 +39,7 @@ from alx.providers.kicad_rules import check_layout_rules
 from alx.providers.kicad_rf_feed import rf_feed_findings
 from alx.providers.kicad_errors import errors_to_show
 from alx.providers.kicad_steps import (STEPS, edit_refusal, his_own_steps, original_of, routing_added, fingerprints, parity_mismatches, ready,
-                                        shown_mismatch,
+                                        keepouts_digest, rule_areas, shown_mismatch,
                                       step_status)
 from alx.providers.reference_file import reference_path, read_reference, archive_entries, read_bytes, credential_path
 from alx.providers.coding_process import KICAD_CLI_UNAVAILABLE_ERRORS, KICAD_CLI_TIMEOUT
@@ -3627,7 +3627,14 @@ class KiCadProvider:
         # Copies made before D-082 have none recorded; their original is
         # still his project, which write-back proves unchanged.
         if meta.get('original_steps'):
-            return meta['original_steps']
+            steps = dict(meta['original_steps'])
+            if 'keepouts' not in steps:
+                # Recorded before #257: his original's keepouts, from the copy of it as it was.
+                with suppress(KiCadError, OSError):
+                    view = root / 'original-view'
+                    board = (view if (view / meta['board']).is_file() else self._original_view(root, meta)) / meta['board']
+                    steps['keepouts'] = keepouts_digest(rule_areas(board.read_text()))
+            return steps
         return original_of(fingerprints(Path(meta['source']), meta['board']))
 
     def _step_status(self, root, meta):
