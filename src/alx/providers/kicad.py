@@ -1993,6 +1993,18 @@ class KiCadProvider:
                         if outside:
                             raise KiCadError('change_unmet', {'unmet': [
                                 'presentation may only redraw existing schematic sheets: ' + ', '.join(outside)]})
+                        # Only the sheets this job changed (29 Nov: after an antenna swap on the
+                        # Antenna and uC sheets, the pass went on to tidy the EPD sheet). A sheet
+                        # still as in his original is not the job's to redraw.
+                        before_edit = design_inventory(snapshot)
+                        untouched = sorted({name[:-len(GRID_SUFFIX)] if name.endswith(GRID_SUFFIX) else name
+                                            for name in changed}
+                                           & {name for name, digest in meta['hashes'].items()
+                                              if name.endswith('.kicad_sch') and before_edit.get(name) == digest})
+                        if untouched:
+                            raise KiCadError('change_unmet', {'unmet': [
+                                'presentation redraws only the sheets this job changed; %s %s as in his original'
+                                % (', '.join(untouched), 'is' if len(untouched) == 1 else 'are')]})
                     report = {'files_changed': changed[:200], 'files_truncated': len(changed) > 200,
                               'board': structural_diff(facts_before, facts_after),
                               'label_exceptions': label_exceptions,
