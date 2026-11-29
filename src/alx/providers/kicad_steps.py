@@ -112,9 +112,13 @@ def fingerprints(project: Path, board_name: str) -> dict:
     text = board.read_text() if board.is_file() else ''
     placement, copper = board_steps(text) if text else (_digest([]), Counter())
     areas = rule_areas(text) if text else Counter()
-    # Routing is the copper alone: a keepout is no routing (review of #257). The digest with the
-    # keepouts is kept too: originals and approvals recorded before then were taken with it.
-    return {'schematic': _digest(schematics), 'placement': placement,
+    # A keepout is placement, not routing (review of #257): an antenna's clearance shrunk after he
+    # approved the board needs his approval again. Without keepouts the digest is as before.
+    footprints_only = placement
+    if areas:
+        placement = _digest([placement, sorted(areas.items())])
+    # The digests from before #257 are kept too: originals and approvals were recorded with them.
+    return {'schematic': _digest(schematics), 'placement': placement, 'placement_footprints': footprints_only,
             'routing': _digest(sorted((copper - areas).items())), 'copper': dict(copper),
             'routing_with_keepouts': _digest(sorted(copper.items())),
             'rule_areas': dict(areas), 'schematic_with_copies': with_copies}
@@ -127,11 +131,19 @@ def original_of(steps: dict) -> dict:
 
 def step_status(original: dict, approvals: dict, current: dict) -> dict:
     """Each step: unchanged, approved, or needs_approval; a step needs every one before it."""
+    # Records from before #257 counted keepouts as routing, and placement as footprints only. Such a
+    # placement stands only while the keepouts are as one of those records saw them.
+    legacy = {current.get('routing_with_keepouts')} & {
+        value for value in [original.get('routing')] + [
+            (approvals.get(step) or {}).get(key) for step in STEPS for key in ('routing', 'routing_seen')]
+        if isinstance(value, str)}
+
     def same(name, stored):
         # A schematic recorded before 26 Nov may include iCloud's copies (see fingerprints).
         return stored is not None and (stored == current[name] or (
             name == 'schematic' and stored == current.get('schematic_with_copies')) or (
-            name == 'routing' and stored == current.get('routing_with_keepouts')))
+            name == 'routing' and stored == current.get('routing_with_keepouts')) or (
+            name == 'placement' and bool(legacy) and stored == current.get('placement_footprints')))
 
     status, earlier_ok = {}, True
     for index, step in enumerate(STEPS):

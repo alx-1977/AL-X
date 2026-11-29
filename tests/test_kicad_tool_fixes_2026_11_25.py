@@ -93,10 +93,39 @@ class RoutingAdded(unittest.TestCase):
             now = fingerprints(Path(folder), "b.kicad_pcb")
             self.assertEqual(step_status(original, {}, now)["routing"], "unchanged")
             self.assertEqual(now["routing"], original["routing"])
+            self.assertEqual(step_status(original, {}, now)["placement"], "needs_approval")
             # An original recorded with keepouts counted still reads as unchanged while it is.
             board.write_text(BOARD % (TRACK % "1"))
             self.assertEqual(step_status(legacy, {}, fingerprints(Path(folder), "b.kicad_pcb"))["routing"],
                              "unchanged")
+
+
+    def test_a_keepout_changed_after_his_approval_needs_it_again(self) -> None:
+        # Review of #257: an antenna clearance shrunk after he approved the board was written back unseen.
+        from alx.providers.kicad_steps import STEPS, fingerprints, original_of, ready, step_status
+        keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
+                   ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                   ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
+        with tempfile.TemporaryDirectory() as folder:
+            board, here = Path(folder, "b.kicad_pcb"), Path(folder)
+            board.write_text(BOARD % (TRACK % "1"))
+            original = original_of(fingerprints(here, "b.kicad_pcb"))
+            board.write_text(BOARD % (TRACK % "1" + keepout))
+            seen = fingerprints(here, "b.kicad_pcb")
+            approvals = {step: {name: seen[name] for name in STEPS[:index + 1]} for index, step in enumerate(STEPS)}
+            self.assertEqual(set(step_status(original, approvals, seen).values()), {"approved", "unchanged"})
+            # The same approvals as recorded before #257: keepouts in routing, placement footprints only.
+            legacy = {step: dict(record, **({"placement": seen["placement_footprints"]} if "placement" in record else {}),
+                                 **({"routing": seen["routing_with_keepouts"]} if "routing" in record else {}))
+                      for step, record in approvals.items()}
+            self.assertIn(step_status(original, legacy, seen)["placement"], ("approved", "unchanged"))
+            board.write_text(BOARD % (TRACK % "1" + keepout.replace("(xy 5 5) (xy 0 5)", "(xy 2 2) (xy 0 2)")))
+            shrunk = fingerprints(here, "b.kicad_pcb")
+            # Moved after his approval: shown again with the routing for his sign-off (D-082b).
+            for records in (approvals, legacy):
+                status = step_status(original, records, shrunk)
+                self.assertIn(status["placement"], ("adjusted", "needs_approval"))
+                self.assertFalse(ready(status, "routing"), status)
 
 
 class Datasheets(unittest.TestCase):
