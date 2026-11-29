@@ -78,6 +78,26 @@ class RoutingAdded(unittest.TestCase):
         poured = dict(now, rule_areas={})
         self.assertEqual(edit_refusal(was, poured, steps, approvals)["needs"], "placement")
 
+    def test_a_keepout_alone_leaves_routing_unchanged(self) -> None:
+        # Review of #257: with no part moved, a keepout read as routing changed and needed his approval.
+        from alx.providers.kicad_steps import fingerprints, original_of, step_status
+        keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
+                   ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
+                   ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
+        with tempfile.TemporaryDirectory() as folder:
+            board = Path(folder, "b.kicad_pcb")
+            board.write_text(BOARD % (TRACK % "1"))
+            original = original_of(fingerprints(Path(folder), "b.kicad_pcb"))
+            legacy = dict(original, routing=fingerprints(Path(folder), "b.kicad_pcb")["routing_with_keepouts"])
+            board.write_text(BOARD % (TRACK % "1" + keepout))
+            now = fingerprints(Path(folder), "b.kicad_pcb")
+            self.assertEqual(step_status(original, {}, now)["routing"], "unchanged")
+            self.assertEqual(now["routing"], original["routing"])
+            # An original recorded with keepouts counted still reads as unchanged while it is.
+            board.write_text(BOARD % (TRACK % "1"))
+            self.assertEqual(step_status(legacy, {}, fingerprints(Path(folder), "b.kicad_pcb"))["routing"],
+                             "unchanged")
+
 
 class Datasheets(unittest.TestCase):
     def setUp(self) -> None:

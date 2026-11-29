@@ -4237,11 +4237,13 @@ class KiCadProvider:
             # A placed board with no copper she added goes back for him to route (25 Nov: Friedl routes
             # for now; placement write-back was refused for want of a routing approval).
             # Copper removed after his placement approval still needs his routing approval (review of #247).
-            copper = fingerprints(root / 'project', meta['board'])['routing']
+            now = fingerprints(root / 'project', meta['board'])
             seen = ((meta.get('approvals') or {}).get('placement') or {}).get('routing_seen')
+            # Either digest: originals recorded before #257 counted keepouts as copper.
             placed_only = (all(status[step] in ('unchanged', 'approved') for step in ('schematic', 'placement'))
                            and not (meta.get('approvals') or {}).get('routing_due')
-                           and copper in (self._original_steps(root, meta)['routing'], seen))
+                           and {now['routing'], now['routing_with_keepouts']}
+                           & {self._original_steps(root, meta)['routing'], seen})
             if not ready(status, 'routing') and not placed_only:
                 raise KiCadError('step_not_approved', {
                     'needs': next(step for step in STEPS if status[step] not in ('unchanged', 'approved')),

@@ -27,6 +27,8 @@ SHUNT_OFF_MM = 1.5
 # Pads closer than this are one point (the two pads of an 0201 are 0.5 mm apart).
 SAME_POINT_MM = 0.3
 ANTENNA = re.compile(r'^(AE|ANT)\d')
+# A connector is a source even with two pads, signal and ground (review of #257).
+CONNECTOR = re.compile(r'^(J|CN|X)\d')
 MAX_PARTS = 8
 
 
@@ -48,8 +50,15 @@ def _off_line(point, line) -> float:
 def rf_feed_findings(board_text: str) -> list[dict]:
     """Every antenna feed on the board that turns or has a shunt off its line."""
     from alx.providers.kicad_index import board_index
-    pads = [o for o in board_index(board_text)['objects']
-            if o['kind'] == 'pad' and o['ref'] and not o['ref'].startswith('#') and o.get('at')]
+    shapes = defaultdict(list)
+    for o in board_index(board_text)['objects']:
+        if o['kind'] == 'pad' and o['ref'] and not o['ref'].startswith('#') and o.get('at'):
+            shapes[(o['ref'], o['pad'], o['net'])].append(o)
+    # A pad drawn as several shapes (one number, one net) is one pad, at their middle
+    # (review of #257: a split feed pad read as two feeds and the antenna went unchecked).
+    pads = [dict(group[0], at=[sum(s['at'][0] for s in group) / len(group),
+                               sum(s['at'][1] for s in group) / len(group)])
+            for group in shapes.values()]
     by_ref, by_net = defaultdict(list), defaultdict(list)
     for pad in pads:
         by_ref[pad['ref']].append(pad)
@@ -69,7 +78,7 @@ def rf_feed_findings(board_text: str) -> list[dict]:
                     continue
                 seen.add(pad['ref'])
                 own = by_ref[pad['ref']]
-                if len(own) == 2:
+                if len(own) == 2 and not CONNECTOR.match(pad['ref']):
                     other = own[1] if own[0] is pad else own[0]
                     if _ground(other['net']):
                         shunts.append(pad)

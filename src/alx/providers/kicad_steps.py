@@ -109,11 +109,15 @@ def fingerprints(project: Path, board_name: str) -> dict:
     for copy in icloud_copies(schematics, folder=project):
         schematics.pop(copy)
     board = project / board_name
-    placement, copper = board_steps(board.read_text()) if board.is_file() else (_digest([]), Counter())
+    text = board.read_text() if board.is_file() else ''
+    placement, copper = board_steps(text) if text else (_digest([]), Counter())
+    areas = rule_areas(text) if text else Counter()
+    # Routing is the copper alone: a keepout is no routing (review of #257). The digest with the
+    # keepouts is kept too: originals and approvals recorded before then were taken with it.
     return {'schematic': _digest(schematics), 'placement': placement,
-            'routing': _digest(sorted(copper.items())), 'copper': dict(copper),
-            'rule_areas': dict(rule_areas(board.read_text())) if board.is_file() else {},
-            'schematic_with_copies': with_copies}
+            'routing': _digest(sorted((copper - areas).items())), 'copper': dict(copper),
+            'routing_with_keepouts': _digest(sorted(copper.items())),
+            'rule_areas': dict(areas), 'schematic_with_copies': with_copies}
 
 
 def original_of(steps: dict) -> dict:
@@ -126,7 +130,8 @@ def step_status(original: dict, approvals: dict, current: dict) -> dict:
     def same(name, stored):
         # A schematic recorded before 26 Nov may include iCloud's copies (see fingerprints).
         return stored is not None and (stored == current[name] or (
-            name == 'schematic' and stored == current.get('schematic_with_copies')))
+            name == 'schematic' and stored == current.get('schematic_with_copies')) or (
+            name == 'routing' and stored == current.get('routing_with_keepouts')))
 
     status, earlier_ok = {}, True
     for index, step in enumerate(STEPS):

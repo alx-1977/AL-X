@@ -55,6 +55,26 @@ class RfFeedTests(unittest.TestCase):
         found = rf_feed_findings(board(antenna_x=138.57, c1_x=142.05, l1_x=139.47))
         self.assertTrue(any(f['key'] == 'AE1:turn:C1.2' for f in found), found)
 
+    def test_a_feed_pad_drawn_as_two_shapes_is_one_pad(self):
+        # Review of #257: a split feed pad read as two feeds and the antenna went unchecked.
+        text = board(antenna_x=138.57, c1_x=138.57, c97=(143.5, 136.9), l1_x=139.47).replace(
+            "(pad \"1\" smd rect (at 0 -2.25) (size 0.5 0.5) (layers \"F.Cu\") (net \"FEED\"))",
+            "(pad \"1\" smd rect (at -0.2 -2.25) (size 0.5 0.5) (layers \"F.Cu\") (net \"FEED\"))"
+            "(pad \"1\" smd rect (at 0.2 -2.25) (size 0.5 0.5) (layers \"F.Cu\") (net \"FEED\"))")
+        self.assertIn('(at 0.2 -2.25)', text)
+        found = rf_feed_findings(text)
+        self.assertTrue(any(f['key'] == 'AE1:turn:C1.1' for f in found), found)
+
+    def test_a_two_pad_connector_is_the_source(self):
+        # Review of #257: a coax connector (signal and ground) read as a shunt, and nothing was said.
+        connector = part('J1', 142.05, 133.6, [('1', 0, 1.8, 'RFC'), ('2', 1.5, 1, 'GND')])
+        text = board(antenna_x=138.57, c1_x=138.57).replace(
+            part('U9', 142.05, 133.6, [('3', 0, 1.8, 'RFC'), ('4', 0.65, 1.8, 'GND'), ('5', 1.5, 1, 'GND')]),
+            connector)
+        self.assertIn('"J1"', text)
+        found = rf_feed_findings(text)
+        self.assertTrue(any(f['key'] == 'AE1:turn:C1.1' and 'J1.1' in f['text'] for f in found), found)
+
     def test_a_chain_that_cannot_be_followed_one_way_says_nothing(self):
         # Two series parts on the feed net: which way the feed goes is not known.
         text = board(antenna_x=138.57, c1_x=138.57).replace(
