@@ -338,6 +338,20 @@ s.save()
             copy = self.call(runtime, "check", project_dir=str(project)).values
             work = copy["work_copy_id"]
             schematic = next(Path(folder).rglob(work + "/project/board.kicad_sch"))
+            tidy = 's = sheet("board.kicad_sch")\ns.tidy_fields("R1")\ns.save()'
+            # 29 Nov: a sheet the job never changed is not the presentation's to redraw.
+            token = presentation_edit_scope.set(PresentationEditScope(work, copy["work_copy_revision"]))
+            try:
+                untouched = self.call(runtime, "edit", work_copy_id=work, script=tidy, intent=[])
+                self.assertEqual(untouched.failure["code"], "change_unmet", untouched.failure)
+                self.assertIn("only the sheets this job changed; board.kicad_sch is as in his original",
+                              str(untouched.failure))
+            finally:
+                presentation_edit_scope.reset(token)
+            job = self.call(runtime, "edit", work_copy_id=work, intent=[],
+                            script='s = sheet("board.kicad_sch")\ns.tidy_fields("R2")\ns.save()')
+            self.assertEqual(job.state, CapabilityResultState.SUCCEEDED, job.failure)
+            copy = dict(copy, work_copy_revision=job.values["work_copy_revision"])
             original = schematic.read_bytes()
             token = presentation_edit_scope.set(PresentationEditScope(work, copy["work_copy_revision"]))
             try:
@@ -361,7 +375,7 @@ s.save()
                     intent=[])
                 self.assertIn("presentation changed R1 value", str(changed_value.failure))
                 self.assertEqual(schematic.read_bytes(), original)
-                tidied = edit('s = sheet("board.kicad_sch")\ns.tidy_fields("R1")\ns.save()', intent=[])
+                tidied = edit(tidy, intent=[])
                 self.assertEqual(tidied.state, CapabilityResultState.SUCCEEDED, tidied.failure)
                 self.assertNotEqual(schematic.read_bytes(), original)
                 self.assertNotEqual(tidied.values["work_copy_revision"], copy["work_copy_revision"])

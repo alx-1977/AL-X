@@ -137,14 +137,15 @@ REPORT_SCHEMA: Mapping[str, Any] = {
 STATUSES = ("step_ready", "question", "done", "blocked")
 
 PRESENTATION_BRIEF = (
-    "Redraw this job's existing schematic sheets on the same work copy to the FireFli standard. "
+    "Redraw the schematic sheets this job changed (only those: any other sheet is refused) on the same "
+    "work copy to the FireFli standard. "
     "Read /Users/friedlbasson/Desktop/VSC/FireFli-KiCad-Lib/SCHEMATIC_STANDARD.md. "
     "The accepted P0005 redraw scripts are reference material in "
     "/Users/friedlbasson/Desktop/VSC/FireFli-KiCad-Lib/tools/reference_p0005/. "
     "Make no electrical change. Use block_grid and place_in_slot, route, info_table, mirror_block, "
     "place_power, upright, arrange_root and FireFli design blocks as applicable to the existing circuit. "
     "Use kicad edit with intent: [] for every edit and look at every crop. Render the finished schematic "
-    "and use look on every page, including sheets without a crop. Return the structured schematic step_ready "
+    "and use look on every page you redrew. Return the structured schematic step_ready "
     "report with the current work copy and revision and a short summary of what you tidied. Report any blocker."
 )
 
