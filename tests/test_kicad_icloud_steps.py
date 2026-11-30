@@ -54,17 +54,16 @@ class StepCheckIgnoresICloudCopies(unittest.TestCase):
 
 
     def test_approvals_recorded_with_the_copies_still_hold(self):
-        """Approvals given before 26 Nov hold a schematic digest that includes iCloud's copies."""
+        """Originals and approvals kept before 26 Nov hold a schematic digest that includes iCloud's copies."""
         (self.project / 'Charger 2.kicad_sch').write_text('(kicad_sch (version 20250114))\n')
         then = fingerprints(self.project, 'board.kicad_pcb')
-        original = dict(original_of(then), schematic='0' * 64, placement='1' * 64)
-        approvals = {'schematic': {'schematic': then['schematic_with_copies']},
-                     'placement': {'schematic': then['schematic_with_copies'], 'placement': then['placement']}}
+        original = dict(original_of(then), schematic=then['schematic_with_copies'], placement='1' * 64)
+        approvals = {'placement': {'schematic': then['schematic_with_copies'], 'placement': then['placement']}}
         self.assertEqual(step_status(original, approvals, then),
-                         {'schematic': 'approved', 'placement': 'approved', 'routing': 'unchanged'})
+                         {'schematic': 'unchanged', 'placement': 'approved', 'routing': 'unchanged'})
         (self.project / 'Charger.kicad_sch').write_text('(kicad_sch (version 20250114) (junction))\n')
         changed = step_status(original, approvals, fingerprints(self.project, 'board.kicad_pcb'))
-        self.assertEqual(changed['schematic'], 'needs_approval')
+        self.assertEqual(changed['schematic'], 'changed')
 
     def test_a_sheet_named_only_inside_a_longer_name_is_still_a_copy(self):
         before = fingerprints(self.project, 'board.kicad_pcb')['schematic']

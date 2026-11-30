@@ -1,0 +1,103 @@
+"""The change order and library-first mechanics (D-085, 30 Nov 2026)."""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from alx.providers.kicad_eco import completeness, part_changes, parts_list  # noqa: E402
+
+SHEET = """(kicad_sch
+\t(symbol
+\t\t(lib_id "%s")
+\t\t(property "Reference" "%s")
+\t\t(property "Value" "%s")
+\t\t(property "Footprint" "%s")
+\t\t(property "MPN" "%s")
+\t\t(property "LCSC" "%s")
+\t)
+\t(symbol
+\t\t(lib_id "power:GND")
+\t\t(property "Reference" "#PWR01")
+\t\t(property "Value" "GND")
+\t)
+)
+"""
+FIELDS = {"MPN": "WSD2098DN23", "Manufacturer": "Winsok", "Datasheet": "https://x/ds.pdf", "LCSC": "C148379",
+          "Footprint": "FireFli_Semiconductors:DFN-6"}
+WITH_MODEL = '(footprint "DFN-6" (model "${FIREFLI_KICAD_LIB}/3dmodels/DFN-6.step"))'
+
+
+class PartChanges(unittest.TestCase):
+    def test_each_part_is_added_removed_replaced_or_changed_with_her_reason(self) -> None:
+        def part(lib_id, value, mpn):
+            return {"part": lib_id, "value": value, "footprint": "F:P", "mpn": mpn, "manufacturer": "", "lcsc": ""}
+        before = {"Q1": part("L:A", "A", "DMN2008LFU-7"), "R2": part("L:R", "10k", "R10K"),
+                  "R10": part("L:R", "1k", "R1K"), "C1": part("L:C", "1u", "C1U")}
+        after = {"Q1": part("L:B", "B", "WSD2098DN23"), "R2": dict(part("L:R", "10k", "R10K"), lcsc="C1"),
+                 "R10": part("L:R", "1k", "R1K"), "C2": part("L:C", "1u", "C1U")}
+        changes = part_changes(before, after, {"Q1": "EOL; pin-for-pin drop-in"})
+        self.assertEqual([(c["ref"], c["change"]) for c in changes],
+                         [("C1", "removed"), ("C2", "added"), ("Q1", "replaced"), ("R2", "changed")])
+        self.assertEqual(changes[2]["reason"], "EOL; pin-for-pin drop-in")
+        self.assertEqual(changes[3]["fields_changed"], ["lcsc"])
+
+    def test_the_parts_list_skips_power_symbols(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "a.kicad_sch").write_text(SHEET % ("FireFli_Semiconductors:WSD2098DN23", "Q1", "WSD",
+                                                               "FireFli_Semiconductors:DFN-6", "WSD2098DN23", "C1"))
+            found = parts_list(Path(folder))
+            self.assertEqual(list(found), ["Q1"])
+            self.assertEqual(found["Q1"]["mpn"], "WSD2098DN23")
+
+
+class Completeness(unittest.TestCase):
+    def catalogue(self, folder: Path, stock: int) -> Path:
+        path = folder / "jlc.sqlite3"
+        connection = sqlite3.connect(path)
+        connection.execute("CREATE TABLE parts (lcsc TEXT PRIMARY KEY, mpn TEXT, manufacturer TEXT, library TEXT, "
+                           "package TEXT, stock INTEGER)")
+        connection.execute("INSERT INTO parts VALUES ('C148379', 'WSD2098DN23', 'Winsok', 'expand', 'DFN', ?)",
+                           (stock,))
+        connection.commit()
+        connection.close()
+        return path
+
+    def test_a_complete_part_has_its_fields_a_model_and_a_listed_lcsc(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "3dmodels").mkdir()
+            (folder / "3dmodels" / "DFN-6.step").write_text("step")
+            found = completeness(FIELDS, WITH_MODEL, folder, self.catalogue(folder, 1200))
+            self.assertEqual(found, {"complete": True, "missing": [], "stock": 1200})
+            # Out of stock is said, not refused: the change order shows it.
+            (folder / "empty").mkdir()
+            self.assertEqual(completeness(FIELDS, WITH_MODEL, folder, self.catalogue(folder / "empty", 0))["stock"], 0)
+
+    def test_each_gap_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            catalogue = self.catalogue(folder, 5)
+            bare = completeness(dict(FIELDS, MPN="", Datasheet="~"), '(footprint "DFN-6")', folder, catalogue)
+            self.assertEqual(bare["missing"], ["MPN", "Datasheet", "3D model (the footprint names none)"])
+            gone = completeness(FIELDS, WITH_MODEL, folder, catalogue)
+            self.assertTrue(gone["missing"][0].startswith("3D model ("))
+            unknown = completeness(dict(FIELDS, LCSC="C1"), WITH_MODEL, folder, catalogue)
+            self.assertIn("LCSC C1 (not in the JLC catalogue)", unknown["missing"])
+            no_footprint = completeness(dict(FIELDS, Footprint=""), None, folder, catalogue)
+            self.assertIn("footprint", no_footprint["missing"])
+
+    def test_an_embedded_model_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            footprint = ('(footprint "X" (model "kicad-embed://x.step") '
+                         '(embedded_files (file (name "x.step") (type model))))')
+            found = completeness(FIELDS, footprint, Path(folder), self.catalogue(Path(folder), 3))
+            self.assertTrue(found["complete"], found)
+
+
+if __name__ == "__main__":
+    unittest.main()

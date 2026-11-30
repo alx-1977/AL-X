@@ -246,8 +246,7 @@ class LibraryWorkTests(unittest.TestCase):
             self.assertEqual(call("check_layout", **where)["numbers"][0]["status"], "matches")
             # A commit in the library meanwhile never reads as a changed original.
             (library / ".git" / "HEAD").write_text("ref: refs/heads/other\n")
-            call("write_back_kicad_board", work_copy_id=edited["work_copy_id"],
-                 work_copy_revision=edited["work_copy_revision"], project_dir=str(library))
+            call("save_library", work_copy_id=edited["work_copy_id"])
             self.assertIn("0.6", (pretty / "PAD1.kicad_mod").read_text())
 
 

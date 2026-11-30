@@ -110,6 +110,32 @@ class LibraryCopyTests(unittest.TestCase):
             root = self.library(Path(folder))
             self.assertIn("catalogue/FireFli_ICs.csv", library_inventory(root))
 
+    def test_a_library_copy_is_saved_without_approval_and_backed_up(self) -> None:
+        """D-085: library parts are saved as she goes; what each save replaces is kept."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve()
+            root = self.library(folder)
+            settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder / "designs")},
+                                                      folder / "storage")
+            provider = KiCadProvider(settings, lambda exe, args: None)
+            copy = provider.copy_library({"library_dir": str(root)})
+            project = settings.work_root / copy["work_copy_id"] / "project"
+            symbols = project / "symbols" / "FireFli_ICs.kicad_sym"
+            symbols.write_text(symbols.read_text().replace("firefli_lib", "firefli_lib_v2"))
+            saved = provider.save_library({"work_copy_id": copy["work_copy_id"]})
+            self.assertEqual(saved["written"], [str(root / "symbols" / "FireFli_ICs.kicad_sym")])
+            self.assertIn("firefli_lib_v2", (root / "symbols" / "FireFli_ICs.kicad_sym").read_text())
+            self.assertIn('"firefli_lib")', Path(saved["backed_up"][0]).read_text())
+            # The same copy saves again.
+            symbols.write_text(symbols.read_text().replace("firefli_lib_v2", "firefli_lib_v3"))
+            provider.save_library({"work_copy_id": copy["work_copy_id"]})
+            self.assertIn("firefli_lib_v3", (root / "symbols" / "FireFli_ICs.kicad_sym").read_text())
+            # write_back would spend a yes on it: refused, pointing at save_library.
+            with self.assertRaises(KiCadError) as refused:
+                provider.write_back({"work_copy_id": copy["work_copy_id"], "project_dir": str(root),
+                                     "work_copy_revision": provider._revision(settings.work_root / copy["work_copy_id"])})
+            self.assertIn("save_library", str(refused.exception.recovery))
+
     def test_parts_that_are_not_library_parts_are_found(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             sheet = ('(kicad_sch\n\t(symbol\n\t\t(lib_id "Device:D_Schottky")\n\t\t(property "Reference" "D14")\n\t)\n'
@@ -167,8 +193,7 @@ class LibraryCopyTests(unittest.TestCase):
             provider.add_part(other)
             # His library has no FireFli_ICs.3dshapes folder yet: write-back makes it (review of #247).
             self.assertFalse((root / "3dmodels").exists())
-            provider.write_back({"work_copy_id": copy["work_copy_id"], "project_dir": str(root),
-                                 "work_copy_revision": provider._revision(settings.work_root / copy["work_copy_id"])})
+            provider.save_library({"work_copy_id": copy["work_copy_id"]})
             self.assertTrue((root / "3dmodels" / "FireFli_ICs.3dshapes" / "SN74LVC1G123DQER.step").is_file())
             with self.assertRaises(KiCadError):
                 provider.add_part(part)

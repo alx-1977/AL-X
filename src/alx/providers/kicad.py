@@ -38,7 +38,7 @@ from alx.providers.kicad_style import label_violations, orientation_violations, 
 from alx.providers.kicad_rules import check_layout_rules
 from alx.providers.kicad_rf_feed import rf_feed_findings
 from alx.providers.kicad_errors import errors_to_show
-from alx.providers.kicad_steps import (STEPS, edit_refusal, his_own_steps, original_of, routing_added, fingerprints, parity_mismatches, ready,
+from alx.providers.kicad_steps import (STEPS, edit_refusal, his_own_steps, original_of, routing_added, fingerprints, parity_mismatches,
                                         keepouts_digest, rule_areas, shown_mismatch,
                                       step_status)
 from alx.providers.reference_file import reference_path, read_reference, archive_entries, read_bytes, credential_path
@@ -1126,8 +1126,7 @@ class KiCadProvider:
                         '0402': '1005', '0603': '1608', '0805': '2012', '1210': '3225', '1812': '4532'}[part['size']]),
                     'part': {k: v for k, v in part.items() if k not in ('pf', 'volts')}, **listing,
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
-                    'next': 'write_back this library copy with his approval (project_dir is the library folder), '
-                            'then swap_part on the board copy'}
+                    'next': 'save_library this copy (no approval), then swap_part on the board copy'}
 
     def part_facts(self, arguments):
         """A part's kept facts, read once from its datasheet; with pins, notes, an index or aliases
@@ -1226,8 +1225,8 @@ class KiCadProvider:
             # 27 Nov replay: refused once before its part was written back, the agent never
             # called swap_part again and did both swaps by hand.
             raise KiCadError('arguments_unusable', dict(error.recovery or {}, hint=(
-                'a part made with add_passive is in the library copy until it is written back: report '
-                'the copy for write_back with his approval, then call swap_part again'))) from error
+                'a part made with add_passive or add_part is in the library copy until it is saved: '
+                'save_library the copy (no approval), then call swap_part again'))) from error
         footprint = fields.get('Footprint', '')
         if not re.fullmatch(r'[^/\\:]+:[^/\\:]+', footprint):
             raise KiCadError('arguments_unusable', {'detail': '%s names no footprint (LIBRARY:NAME)' % part})
@@ -1246,7 +1245,7 @@ class KiCadProvider:
                                 'script': schematic_script(symbols, part), 'symbols': [part],
                                 'intent': [{'op': 'swap', 'ref': ref, 'part': part} for ref in on_schematic]})
             return dict(edited, **base, side='schematic', swapped=on_schematic,
-                        next='show him the schematic and approve_step schematic; then swap_part again for the board')
+                        next='swap_part again with the same refs for the board')
         index = board_index((project / meta['board']).read_text())
         on_board = board_state(index)[0]
         missing = [ref for ref in refs if ref not in on_board]
@@ -1265,12 +1264,6 @@ class KiCadProvider:
         if not to_change:
             return dict(base, work_copy_revision=revision, side='none', swapped=[],
                         next='every part named is already %s on the schematic and %s on the board' % (part, footprint))
-        status = step_status(self._original_steps(root, meta), meta.get('approvals', {}),
-                             fingerprints(project, meta['board']))
-        if not ready(status, 'schematic'):
-            raise KiCadError('step_not_approved', {'needs': 'schematic', 'steps': status,
-                                                   'detail': 'show him the swapped schematic and approve_step '
-                                                             'schematic before the board changes'})
         edited = self.edit({'work_copy_id': work_copy_id, 'work_copy_revision': revision,
                             'script': board_script(to_change, footprint, wanted,
                                                    keep=tuple(ref for ref in to_change if ref not in new_footprint)),
@@ -1278,8 +1271,10 @@ class KiCadProvider:
                             'intent': [{'op': 'swap', 'side': 'board', 'ref': ref, 'part': footprint}
                                        for ref in new_footprint]})
         return dict(edited, **base, side='board', swapped=to_change,
-                    next='show him the placement (tracks to the old pads may now end short of the new ones) '
-                         'and approve_step placement before any routing')
+                    next=('the parts moved: show him the placement and approve_step placement before any '
+                          'routing (tracks to the old pads may end short of the new ones)'
+                          if edited.get('steps', {}).get('placement') == 'needs_approval' else
+                          'go on with the job; it goes to him in the change order'))
 
     def select(self, arguments):
         """Find Similar on a board: the objects of one kind matching every filter, from the board
@@ -1937,6 +1932,16 @@ class KiCadProvider:
                 except KiCadError:
                     if not self._sheet_has_symbol(project, name):
                         raise
+            if symbols and not meta.get('library'):
+                # Library first (D-085): a part goes on his design only when it is complete in the
+                # library. One already in the design stays as it is.
+                from alx.providers.kicad_swap import placed_symbols
+                in_design = {entry[0] for entry in placed_symbols(project).values()}
+                gaps = self._incomplete_parts([name for name in symbols if name not in in_design], project)
+                if gaps:
+                    raise KiCadError('library_part_incomplete', {
+                        'detail': 'complete these in a copy_library work copy and save_library them first',
+                        'parts': {name: missing for name, missing in list(gaps.items())[:20]}})
             library = bool(meta.get('library'))
             if presentation is not None and library:
                 raise KiCadError('arguments_unusable', {'detail': 'presentation needs a board work copy'})
@@ -3391,7 +3396,7 @@ class KiCadProvider:
                                   **({'spice': {k: v for k, v in spice.items() if k != 'fields'}} if spice else {})),
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
                     'next': ('measure the footprint against the datasheet land pattern with check_kicad_layout '
-                             '(footprint %s/%s), correct it if it differs, then write_back with his approval'
+                             '(footprint %s/%s), correct it if it differs, then save_library the copy (no approval)'
                              % (stem, footprint_field.split(':', 1)[1]))}
 
     def _library_parts(self, names, project, kind):
@@ -4123,11 +4128,30 @@ class KiCadProvider:
             return {'changed': changed, 'deleted': deleted, 'moved': moved[:80], 'moved_total': len(moved),
                     'work_copy_revision': after}
 
+    def _shown_refusal(self, root, meta, revision, what=None):
+        """Why this revision cannot be put to him yet, or None: he decides on what he has seen,
+        this exact copy opened for him in KiCad (17 Nov: asked three times about one capacitor
+        without being shown it once), with no edit of his left in that window."""
+        view = meta.get('view') or {}
+        shown = root / 'views' / str(view.get('stamp', '')) / 'amended'
+        if view and shown.is_dir() and self._saved_in_view(shown, view):
+            # He decides on what is in front of him: an edit he saved there is taken first (19 Nov
+            # recheck: the approval covered the board before his adjustment).
+            return 'he saved an edit in the KiCad window: take_edits first, then show him again and ask'
+        if view.get('revision') != revision or not view.get('shown'):
+            return 'he has not been shown this version: open it for him with open_in_kicad first, then ask'
+        if what is not None and view.get('what') != what:
+            return 'the %s is approved on the %s: open the %s for him with open_in_kicad first, then ask' % (
+                'placement' if what == 'board' else what, what, what)
+        return None
+
     def approve_step(self, arguments):
-        """Friedl approved one step of her copy as he saw it (D-082)."""
+        """Friedl approved the placement of her copy as he saw it, before any routing (D-082, D-085)."""
         step = arguments.get('step')
-        if step not in STEPS:
-            raise KiCadError('arguments_unusable', {'detail': 'step is schematic, placement or routing'})
+        if step != 'placement':
+            raise KiCadError('arguments_unusable', {'detail': (
+                'only the placement is approved on its own, before routing; the schematic and the routing '
+                'go to him in the change order (D-085)') if step in STEPS else 'step is placement'})
         with self._locked(arguments['work_copy_id']):
             root, meta = self._load(arguments['work_copy_id'])
             if meta.get('taint'):
@@ -4137,45 +4161,17 @@ class KiCadProvider:
             revision = self._revision(root)
             if revision != arguments['work_copy_revision']:
                 raise KiCadError('work_copy_changed')
-            # He approves what he has seen: this exact copy opened for him in KiCad (17 Nov: asked
-            # three times about one capacitor without being shown it once).
-            view = meta.get('view') or {}
-            shown = root / 'views' / str(view.get('stamp', '')) / 'amended'
-            if view and shown.is_dir() and self._saved_in_view(shown, view):
-                # He approves what is in front of him: an edit he saved there is taken first (19 Nov
-                # recheck: the approval covered the board before his adjustment).
-                raise KiCadError('arguments_unusable', {'detail': 'he saved an edit in the KiCad window: take_edits '
-                                                        'first, then show him again and ask'})
-            if view.get('revision') != revision or not view.get('shown'):
-                raise KiCadError('arguments_unusable', {'detail': 'he has not been shown this version: open it '
-                                                        'for him with open_in_kicad first, then ask'})
-            shows = 'schematic' if step == 'schematic' else 'board'
-            if view.get('what') != shows:
-                raise KiCadError('arguments_unusable', {'detail': 'the %s step is approved on the %s: open the %s '
-                                                        'for him with open_in_kicad first, then ask'
-                                                        % (step, shows, shows)})
+            refusal = self._shown_refusal(root, meta, revision, 'board')
+            if refusal:
+                raise KiCadError('arguments_unusable', {'detail': refusal})
             current = fingerprints(root / 'project', meta['board'])
             original = self._original_steps(root, meta)
             approvals = dict(meta.get('approvals', {}))
             status = step_status(original, approvals, current)
-            index = STEPS.index(step)
-            if index and not ready(status, STEPS[index - 1]):
-                raise KiCadError('step_not_approved', {
-                    'needs': next(name for name in STEPS if status[name] not in ('unchanged', 'approved')),
-                    'steps': status})
-            if status[step] != 'unchanged':
-                previous = approvals.get(step) or {}
-                approvals[step] = {name: current[name] for name in STEPS[:index + 1]}
-                if step == 'placement':
-                    # The copper he saw with this placement, for a write-back before any routing.
-                    approvals[step]['routing_seen'] = current['routing']
-                # D-082b: approving a placement again, after it moved from what he approved, does not
-                # stand in for the routing sign-off; routing stays due until he approves it seeing this
-                # placement (19 Nov recheck: a second placement approval cleared the need).
-                if step == 'placement' and previous and previous.get('placement') != current['placement']:
-                    approvals['routing_due'] = True
-                if step == 'routing':
-                    approvals.pop('routing_due', None)
+            if status['placement'] != 'unchanged':
+                # The copper he saw with this placement.
+                approvals['placement'] = {name: current[name] for name in ('schematic', 'placement')}
+                approvals['placement']['routing_seen'] = current['routing']
                 self._save_metadata(root, dict(meta, approvals=approvals))
             return {'step': step, 'steps': step_status(original, approvals, current),
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': revision}
@@ -4210,6 +4206,158 @@ class KiCadProvider:
                 except (KiCadError, OSError) as error:
                     written['report_error'] = (str(getattr(error, 'recovery', None) or error))[:200]
             return written
+
+    def _changed_files(self, root, meta):
+        """The design files of a project copy that differ from his original, as write_back writes them."""
+        hashes = without_locks(meta['hashes'])
+        copied = design_inventory(root / 'project')
+        stray = icloud_copies(copied, root / 'project')
+        copied = {name: digest for name, digest in copied.items()
+                  if name in hashes or not (name.endswith('.kicad_sch' + GRID_SUFFIX) or name in stray)}
+        return sorted(name for name, value in copied.items() if hashes.get(name) != value)
+
+    def _incomplete_parts(self, names, project):
+        """FireFli library parts among names that are not complete in the library (D-085, library
+        first), each with what it lacks. Power symbols are not parts."""
+        from alx.providers.kicad_eco import completeness
+        from alx.providers.kicad_passives import CACHE
+        from alx.providers.kicad_swap import library_fields
+        try:
+            library = self._firefli_library()
+        except KiCadError:
+            library = None
+        gaps = {}
+        for name in names:
+            if not name.startswith('FireFli_'):
+                continue
+            try:
+                symbol = self._library_parts([name], project, 'symbols')[name]
+            except KiCadError:
+                continue
+            if sexpr(symbol).named('power'):
+                continue
+            fields = library_fields(symbol)
+            footprint = str(fields.get('Footprint', ''))
+            footprint_text = None
+            if re.fullmatch(r'[^/\\:]+:[^/\\:]+', footprint):
+                with suppress(KiCadError):
+                    key = footprint.replace(':', '/', 1)
+                    footprint_text = self._library_parts([key], project, 'footprints')[key]
+            found = completeness(fields, footprint_text, library or Path('/nonexistent'),
+                                 (library / CACHE) if library else None)
+            if not found['complete']:
+                gaps[name] = found['missing']
+        return gaps
+
+    def change_order(self, arguments):
+        """The change order of a job (D-085): built by code from her copy against his original, so
+        nothing is left out, and kept so his one yes is to exactly this."""
+        from alx.providers.kicad_eco import part_changes, parts_list
+        reasons = arguments.get('reasons') or {}
+        unsure = arguments.get('unsure') or []
+        if not isinstance(reasons, Mapping) or not isinstance(unsure, list) or len(unsure) > 50:
+            raise KiCadError('arguments_unusable', {'detail': 'reasons maps a reference to why; unsure is a list '
+                                                    'of up to 50 {item, suggestion}'})
+        with self._locked(arguments['work_copy_id']):
+            root, meta = self._load(arguments['work_copy_id'])
+            if meta.get('taint'):
+                raise KiCadError('work_copy_tainted')
+            if meta.get('library'):
+                raise KiCadError('arguments_unusable', {'detail': 'a library copy is saved with save_library; '
+                                                        'the change order is of a board copy'})
+            revision = self._revision(root, meta)
+            refusal = self._shown_refusal(root, meta, revision)
+            if refusal:
+                raise KiCadError('arguments_unusable', {'detail': refusal})
+            source = Path(meta['source'])
+            original_folder = source.parent if source.is_file() else source
+            project = root / 'project'
+            changes = part_changes(parts_list(original_folder), parts_list(project), reasons)
+            added = sorted({c['after']['part'] for c in changes
+                            if c['change'] in ('added', 'replaced') and 'after' in c})
+            gaps = self._incomplete_parts(added, project)
+            library_parts = []
+            from alx.providers.kicad_swap import library_fields
+            for name in added:
+                entry = {'part': name, 'complete': name not in gaps}
+                if name in gaps:
+                    entry['missing'] = gaps[name]
+                with suppress(KiCadError):
+                    fields = library_fields(self._library_parts([name], project, 'symbols')[name])
+                    entry.update({k.lower(): fields[k] for k in ('MPN', 'Manufacturer', 'LCSC') if fields.get(k)})
+                library_parts.append(entry)
+            stock = self._stock_of(library_parts)
+            _totals, signatures = self._board_drc(root, meta)
+            drc = self._compared(root, meta, signatures)
+            erc = self._erc(root, meta, against_original=True)
+            steps = self._step_status(root, meta)
+            files = self._changed_files(root, meta)
+            order = {
+                'work_copy_revision': revision, 'project': str(meta['source']),
+                'parts': changes[:300], 'parts_total': len(changes), 'library_parts': library_parts,
+                'jlc_stock': stock,
+                'steps': steps,
+                'drc_against_original': drc,
+                'erc_new': (erc.get('new') or {}) if erc.get('checked') else {'not_checked': erc.get('reason', '')},
+                'files_to_write': files,
+                'unsure': [{'item': str(u.get('item', ''))[:400], 'suggestion': str(u.get('suggestion', ''))[:400]}
+                           for u in unsure if isinstance(u, Mapping)],
+            }
+            order_id = hashlib.sha256(json.dumps(order, sort_keys=True, default=str).encode()).hexdigest()[:16]
+            self._save_metadata(root, dict(meta, change_order={'id': order_id, 'revision': revision}))
+            return dict(order, work_copy_id=arguments['work_copy_id'], change_order_id=order_id,
+                        next=('tell him the change order plainly, the copy open in front of him, and ask for '
+                              'write_back with this change_order_id; any change to the copy needs a new one'
+                              if files else 'nothing differs from his original: there is nothing to write'))
+
+    def _stock_of(self, library_parts):
+        """JLC stock of each new part's LCSC number, from the local catalogue, with its date."""
+        from alx.providers.kicad_eco import jlc_stock
+        from alx.providers.kicad_passives import CACHE, catalogue_date
+        try:
+            catalogue = self._firefli_library() / CACHE
+        except KiCadError:
+            return {'checked': False, 'reason': 'the FireFli library is not set up in KiCad'}
+        if not catalogue.is_file():
+            return {'checked': False, 'reason': 'no local JLC catalogue'}
+        parts = {}
+        for entry in library_parts:
+            if entry.get('lcsc'):
+                parts[entry['part']] = jlc_stock(catalogue, entry['lcsc'])
+        return {'checked': True, 'as_of': catalogue_date(catalogue), 'parts': parts,
+                'out_of_stock': sorted(name for name, count in parts.items() if not count)}
+
+    def save_library(self, arguments):
+        """Her library copy saved into the FireFli library, with no approval (D-085: the library
+        is in git, and every file this replaces is backed up first, so any earlier version can be
+        restored)."""
+        with self._locked(arguments['work_copy_id']):
+            root, meta = self._load(arguments['work_copy_id'])
+            if not meta.get('library'):
+                raise KiCadError('arguments_unusable', {'detail': 'save_library saves a copy_library work copy; '
+                                                        'a board copy goes back with change_order and write_back'})
+            recovery = {'backed_up': [], 'written': [], 'rollback_status': 'not_needed',
+                        'restorations': [], 'remaining_changed': [], 'cleanup_errors': [],
+                        'write_digests': {}, 'conflicts': [],
+                        'error': {'code': '', 'type': ''}, 'library_save': True}
+            revision = self._revision(root, meta)
+            try:
+                written = self._write_back({'work_copy_id': arguments['work_copy_id'],
+                                            'work_copy_revision': revision, 'project_dir': meta['source']},
+                                           recovery)
+            except Exception as error:
+                code = str(error) if isinstance(error, KiCadError) else 'unavailable'
+                if isinstance(error, KiCadError) and error.recovery:
+                    recovery.update(error.recovery)
+                recovery['error'] = {'code': code, 'type': type(error).__name__}
+                recovery.pop('library_save', None)
+                raise KiCadError(code, recovery) from error
+            source = self._source(meta['source'])
+            # Saved again later from the same copy: his library is now what this copy holds.
+            self._save_metadata(root, dict(meta, hashes=library_inventory(source)))
+        return {'written': written['written'], 'backed_up': written['backed_up'],
+                'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': revision,
+                'next': 'the parts are in his library; place or swap them in the board copy'}
 
     def _save_review(self, project_dir, report):
         """A written review in the project's docs/reviews folder: new, never over another."""
@@ -4247,24 +4395,21 @@ class KiCadProvider:
             raise KiCadError('work_copy_changed')
         if meta.get('taint'):
             raise KiCadError('work_copy_tainted')
-        if not meta.get('library'):
-            # Nothing reaches his project before he has approved every changed
-            # step, and the board matches the schematic he approved (D-082).
-            status = self._step_status(root, meta)
-            # A placed board with no copper she added goes back for him to route (25 Nov: Friedl routes
-            # for now; placement write-back was refused for want of a routing approval).
-            # Copper removed after his placement approval still needs his routing approval (review of #247).
-            now = fingerprints(root / 'project', meta['board'])
-            seen = ((meta.get('approvals') or {}).get('placement') or {}).get('routing_seen')
-            # Either digest: originals recorded before #257 counted keepouts as copper.
-            placed_only = (all(status[step] in ('unchanged', 'approved') for step in ('schematic', 'placement'))
-                           and not (meta.get('approvals') or {}).get('routing_due')
-                           and {now['routing'], now['routing_with_keepouts']}
-                           & {self._original_steps(root, meta)['routing'], seen})
-            if not ready(status, 'routing') and not placed_only:
-                raise KiCadError('step_not_approved', {
-                    'needs': next(step for step in STEPS if status[step] not in ('unchanged', 'approved')),
-                    'steps': status})
+        if meta.get('library'):
+            if not recovery.get('library_save'):
+                # Library parts are saved as she goes, with no approval (D-085): asking him for one
+                # would spend a yes on nothing of his.
+                raise KiCadError('arguments_unusable', {'detail': 'a library copy is saved with save_library, '
+                                                        'which needs no approval'})
+        else:
+            # His one yes is to a change order code built from this exact copy (D-085).
+            order = meta.get('change_order') or {}
+            if not arguments.get('change_order_id') or order.get('id') != arguments['change_order_id'] \
+                    or order.get('revision') != arguments['work_copy_revision']:
+                raise KiCadError('change_order_required', {'detail': (
+                    'build the change order of this revision with change_order, show it to him, and ask for '
+                    'write_back with its change_order_id') if not order or order.get('revision') !=
+                    arguments['work_copy_revision'] else 'change_order_id is %s for this revision' % order['id']})
             parity = self._compared_parity(root, meta)
             if not parity['available'] and any(name.endswith('.kicad_sch')
                                                for name in design_inventory(root / 'project')):
@@ -4279,9 +4424,9 @@ class KiCadProvider:
             # have (his done-lines; review, 15 Nov: approvals alone were checked).
             _totals, signatures = self._board_drc(root, meta)
             new = self._new_faults(root, signatures)
-            if not (meta.get('approvals') or {}).get('routing'):
-                # Before his routing sign-off the board goes back placed, for him to route (D-082):
-                # the ratsnest is the work he takes over, not a fault (25 Nov).
+            if self._step_status(root, meta)['routing'] == 'unchanged':
+                # A board she has not routed goes back placed, for him to route: the ratsnest is the work
+                # he takes over, not a fault (25 Nov), and the change order shows it.
                 new = [f for f in new if f['type'] != 'unconnected_items']
             if new:
                 raise KiCadError('board_not_clean', {'new_faults': new[:20], 'count': len(new)})

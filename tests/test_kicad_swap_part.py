@@ -241,7 +241,14 @@ class RealSwap(unittest.TestCase):
                 return kicad_call(runtime.executors, action, arguments)
             work = call("check", project_dir=str(project)).values["work_copy_id"]
             absent = call("swap_part", work_copy_id=work, refs=["R1"], part="FireFli_Resistors:NOT_MADE_YET")
-            self.assertIn("write_back", absent.failure["recovery"]["hint"])
+            self.assertIn("save_library", absent.failure["recovery"]["hint"])
+            # Library first (D-085): a part whose 3D model is not in the library does not go in.
+            real_library = runtime.provider._firefli_library
+            runtime.provider._firefli_library = lambda: root / "no-library"
+            incomplete = call("swap_part", work_copy_id=work, refs=["R1"], part=RESISTOR)
+            runtime.provider._firefli_library = real_library
+            self.assertEqual(incomplete.failure["code"], "library_part_incomplete", incomplete.failure)
+            self.assertIn("3D model", incomplete.failure["recovery"]["parts"][RESISTOR][0])
             first = call("swap_part", work_copy_id=work, refs=["R1-R2"], part=RESISTOR)
             self.assertEqual(first.state, CapabilityResultState.SUCCEEDED, first.failure)
             self.assertEqual({c["ref"] for c in first.values["change_report"]["symbol_changes"]}, {"R1", "R2"})
@@ -249,18 +256,7 @@ class RealSwap(unittest.TestCase):
             copy = runtime.provider._load(work)[0] / "project"
             self.assertEqual(placed_symbols(copy)["R1"][0], RESISTOR)
             self.assertEqual(placed_symbols(copy)["R3"][0], "Device:R")
-            early = call("swap_part", work_copy_id=work, refs=["R1-R2"], part=RESISTOR)
-            self.assertEqual(early.failure["code"], "step_not_approved", early.failure)
-            # He approves what he was shown (17 Nov): the copy is opened for him first.
-            provider = runtime.provider
-            provider.render_folder = root / "renders"
-            provider.viewer_settle_seconds = 0
-            provider.open_viewer = lambda what, path, index: type("V", (), {"terminate": lambda self: None})()
-            provider.capture_screen = lambda target: Path(target).write_bytes(b"png")
-            call("open_in_kicad", work_copy_id=work, what="schematic")
-            approved = call("approve_step", work_copy_id=work, step="schematic",
-                            work_copy_revision=first.values["work_copy_revision"])
-            self.assertEqual(approved.state, CapabilityResultState.SUCCEEDED, approved.failure)
+            # No approval between the schematic and the board: it goes to him in the change order (D-085).
             second = call("swap_part", work_copy_id=work, refs=["R1-R2"], part=RESISTOR)
             self.assertEqual(second.state, CapabilityResultState.SUCCEEDED, second.failure)
             self.assertEqual((second.values["side"], list(second.values["swapped"])), ("board", ["R1", "R2"]))
@@ -274,16 +270,27 @@ class RealSwap(unittest.TestCase):
             other = "FireFli_Resistors:RC0603FR-07100KL"
             value = call("swap_part", work_copy_id=work, refs=["R1"], part=other)
             self.assertEqual(value.values["side"], "schematic", value.failure)
-            call("open_in_kicad", work_copy_id=work, what="schematic")
-            again = call("approve_step", work_copy_id=work, step="schematic",
-                         work_copy_revision=value.values["work_copy_revision"])
-            self.assertEqual(again.state, CapabilityResultState.SUCCEEDED, again.failure)
             fields = call("swap_part", work_copy_id=work, refs=["R1"], part=other)
             self.assertEqual((fields.values["side"], list(fields.values["swapped"])), ("board", ["R1"]), fields.failure)
             board = (copy / "board.kicad_pcb").read_text()
             self.assertIn('"RC0603FR-07100KL"', board)
             self.assertEqual(board.count('(footprint "FireFli_Resistors:R_0603_1608Metric"'), 2)
             self.assertEqual(call("swap_part", work_copy_id=work, refs=["R1"], part=other).values["side"], "none")
+            # The change order lists both swaps, from the copy against his original.
+            provider = runtime.provider
+            provider.render_folder = root / "renders"
+            provider.viewer_settle_seconds = 0
+            provider.open_viewer = lambda what, path, index: type("V", (), {"terminate": lambda self: None})()
+            provider.capture_screen = lambda target: Path(target).write_bytes(b"png")
+            call("open_in_kicad", work_copy_id=work, what="board")
+            order = call("change_order", work_copy_id=work, reasons={"R1": "100k divider"})
+            self.assertEqual(order.state, CapabilityResultState.SUCCEEDED, order.failure)
+            parts = {entry["ref"]: entry for entry in order.values["parts"]}
+            self.assertEqual(set(parts), {"R1", "R2"})
+            self.assertEqual((parts["R1"]["change"], parts["R1"]["after"]["part"], parts["R1"]["reason"]),
+                             ("replaced", other, "100k divider"))
+            self.assertEqual({p["part"] for p in order.values["library_parts"]}, {RESISTOR, other})
+            self.assertIn("board.kicad_pcb", order.values["files_to_write"])
 
 
 @unittest.skipUnless(_firefli_configured(), "KiCad or the FireFli library is not installed")

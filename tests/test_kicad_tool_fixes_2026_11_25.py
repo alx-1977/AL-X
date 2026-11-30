@@ -102,7 +102,7 @@ class RoutingAdded(unittest.TestCase):
 
     def test_a_keepout_changed_after_his_approval_needs_it_again(self) -> None:
         # Review of #257: an antenna clearance shrunk after he approved the board was written back unseen.
-        from alx.providers.kicad_steps import STEPS, fingerprints, original_of, ready, step_status
+        from alx.providers.kicad_steps import STEPS, fingerprints, original_of, step_status
         keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
                    ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
                    ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
@@ -121,11 +121,11 @@ class RoutingAdded(unittest.TestCase):
             self.assertIn(step_status(original, legacy, seen)["placement"], ("approved", "unchanged"))
             board.write_text(BOARD % (TRACK % "1" + keepout.replace("(xy 5 5) (xy 0 5)", "(xy 2 2) (xy 0 2)")))
             shrunk = fingerprints(here, "b.kicad_pcb")
-            # Moved after his approval: shown again with the routing for his sign-off (D-082b).
+            # Moved after his approval: no longer what he approved, so the change order, built from
+            # the copy as he is shown it, carries it (D-085).
             for records in (approvals, legacy):
                 status = step_status(original, records, shrunk)
                 self.assertIn(status["placement"], ("adjusted", "needs_approval"))
-                self.assertFalse(ready(status, "routing"), status)
 
 
     def test_an_older_copy_with_keepouts_still_takes_routing(self) -> None:

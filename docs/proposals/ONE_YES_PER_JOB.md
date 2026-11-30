@@ -28,7 +28,7 @@ Everything else she finishes on her own copy without asking.
    - DRC/ERC compared with your original: what's new and what's fixed;
    - exactly which files will be written;
    - what she was unsure of, with her suggestion for each.
-5. **One yes.** Your yes approves the whole change order. She then writes it back in one go: the library first, then the project, with backups as now.
+5. **One yes.** Your yes approves the whole change order. She then writes the project back in one go, with backups as now. Library parts don't wait for this yes: she adds them as she goes (the library is in git, so any version can be restored), and the change order lists them.
    - If anything in her copy changes after you said yes, the yes no longer applies and she shows you a new change order.
    - If you say no, or want changes, she updates her copy and shows you a new change order.
 
@@ -71,7 +71,7 @@ The step that places or swaps parts refuses an incomplete part and says what's m
 ## What changes in the code (for reference)
 
 - A change-order step, built by code from her copies compared with your originals. Your yes is tied to that exact change order.
-- Write-back takes one approved change order and writes all of its files, the library first. This replaces the one-write-per-yes limit for KiCad and the six-write cap.
+- Write-back takes one approved change order and writes all of its project files. This replaces the one-write-per-yes limit for KiCad and the six-write cap.
 - The schematic step no longer needs its own yes. The placement stop stays when routing will follow.
 - The place and swap steps check that a part is complete.
 - A job no longer "parks" after each reply, so she doesn't need a "carry on" to start her next action.
