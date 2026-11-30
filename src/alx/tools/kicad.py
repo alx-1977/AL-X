@@ -241,11 +241,15 @@ _ACTION_DEFINITIONS = (
         'Position Offset; the result lists lines without an LCSC number, corrected parts and bottom-side '
         'parts (check those in JLC\'s preview), and each correction used. work_copy_revision (required): the revision '
         'the files must be of. '
-        'output_dir is relative to the original project. Optional renames map generated file '
+        'output_dir is relative to manufacturing/kicad-outputs under the nearest ancestor of the '
+        'original KiCad project directory (including that directory) whose parent is named Projects '
+        'or which contains both manufacturing and hardware directories. If no ancestor matches, '
+        'manufacturing/kicad-outputs is created beside the original .kicad_pro. '
+        'files_written gives the published paths. Optional renames map generated file '
         'or layer names to exact manufacturer filenames; ambiguous mappings return. Optional '
-        'zip_name adds a zip. Publication only adds files and refuses existing targets before '
-        'writing. A concurrent collision may leave added files, reported in recovery; never '
-        'deletes or overwrites. compare_with is a previous zip/folder under home; comparison '
+        'zip_name adds a zip. Publication claims a new output directory and refuses an existing '
+        'one. If publication fails partway, recovery lists any files added. '
+        'compare_with is a previous zip/folder under home; comparison '
         'by final filename ignores Gerber comments and creation/generator metadata.',
         obj({'work_copy_id': S, 'output_dir': S, 'renames': MAP, 'zip_name': S, 'compare_with': S,
              'separate_drills': B, 'assembly': B, 'work_copy_revision': S},

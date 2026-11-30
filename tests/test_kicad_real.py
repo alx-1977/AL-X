@@ -120,7 +120,7 @@ print('confined')
                 'work_copy_id': checked.values['work_copy_id'], 'work_copy_revision': checked.values['work_copy_revision'], 'output_dir': 'production',
                 'renames': {'F.Cu': 'top.gbr', 'F.Silkscreen': 'silk.gbr'}, 'zip_name': 'maker.zip'})
             self.assertEqual(exported.state, CapabilityResultState.SUCCEEDED, exported.failure)
-            self.assertIn('X', (project / 'production/top.gbr').read_text())
+            self.assertIn('X', (project / 'manufacturing/kicad-outputs/production/top.gbr').read_text())
             self.assertTrue(any(Path(f).suffix == '.drl' for f in exported.values['files_written']))
 
     def test_saved_project_drc_edit_and_manufacturing(self):
@@ -170,7 +170,7 @@ pcbnew.SaveBoard(sys.argv[1], board)
                 'work_copy_id': checked.values['work_copy_id'], 'work_copy_revision': edited.values['work_copy_revision'],
                 'output_dir': 'production', 'renames': {'User.1': 'pib_0.15.gbr'}, 'zip_name': 'production.zip'})
             self.assertEqual(exported.state, CapabilityResultState.SUCCEEDED, exported.failure)
-            self.assertTrue((project / 'production/pib_0.15.gbr').is_file())
+            self.assertTrue((project / 'manufacturing/kicad-outputs/production/pib_0.15.gbr').is_file())
             self.assertEqual({p.name: p.read_bytes() for p in project.iterdir() if p.is_file()}, before)
 
 
