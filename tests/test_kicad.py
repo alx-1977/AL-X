@@ -2033,8 +2033,9 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
                 'renames': {'User.1': 'pib_0.15.gbr', 'test-F_Cu.gbr': 'top.gbr'}, 'zip_name': 'maker.zip'}
         result = kicad_call(runtime.executors, 'export_kicad_manufacturing', args)
         self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
-        dest = self.project / 'production/test'
+        dest = self.project / 'manufacturing/kicad-outputs/production/test'
         self.assertEqual(set(p.name for p in dest.iterdir()), {'pib_0.15.gbr', 'top.gbr', 'test.drl', 'maker.zip'})
+        self.assertEqual(set(map(Path, result.values['files_written'])), set(dest.iterdir()))
         with zipfile.ZipFile(dest / 'maker.zip') as bundle:
             self.assertEqual(set(bundle.namelist()), {'pib_0.15.gbr', 'top.gbr', 'test.drl'})
         before = inventory(dest)
@@ -2043,6 +2044,78 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
         self.assertEqual(result.failure['code'], 'export_would_overwrite')
         self.assertFalse((dest / 'top.gbr').exists())
         self.assertEqual(inventory(dest), {k: v for k, v in before.items() if k != 'top.gbr'})
+
+    def test_manufacturing_uses_the_nearest_project_root(self):
+        runtime = self.manufacturing_runtime()
+        cases = (
+            ('projects', 'ALX_Storage/Projects/P0009', None, 'ALX_Storage/Projects/P0009'),
+            ('markers', 'P0009', 'P0009', 'P0009'),
+            ('nearer-markers', 'Projects/outer/P0009', 'Projects/outer/P0009', 'Projects/outer/P0009'),
+            ('nearer-projects', 'outer/Projects/P0009', 'outer', 'outer/Projects/P0009'),
+        )
+        for case, folder, markers, expected in cases:
+            with self.subTest(case=case):
+                base = self.design / case
+                source = base / folder / 'hardware/kicad/X'
+                shutil.copytree(self.project, source)
+                if markers is not None:
+                    (base / markers / 'hardware').mkdir(exist_ok=True)
+                    (base / markers / 'manufacturing').mkdir()
+                checked = kicad_call(runtime.executors, 'check_kicad_board', {'project_dir': str(source)})
+                self.assertEqual(checked.state, CapabilityResultState.SUCCEEDED, checked.failure)
+                result = kicad_call(runtime.executors, 'export_kicad_manufacturing', {
+                    'work_copy_id': checked.values['work_copy_id'],
+                    'work_copy_revision': checked.values['work_copy_revision'], 'output_dir': 'release'})
+                self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
+                dest = base / expected / 'manufacturing/kicad-outputs/release'
+                self.assertEqual(set(map(Path, result.values['files_written'])), set(dest.iterdir()))
+                self.assertFalse((source / 'manufacturing').exists())
+                metadata = self.settings.work_root / checked.values['work_copy_id'] / 'metadata.json'
+                self.assertFalse(json.loads(metadata.read_text()).get('exports'))
+
+    def test_manufacturing_project_root_respects_write_boundary(self):
+        home = self.root / 'home'
+        home.mkdir()
+        for base, use_project_root in ((self.root / 'external', False), (home, True)):
+            with self.subTest(base=base.name):
+                project = base / 'Projects/P0009'
+                source = project / 'hardware/kicad'
+                shutil.copytree(self.project, source)
+                with patch.dict(os.environ, HOME=str(home)), \
+                        patch.dict(self.environment, ALX_KICAD_DESIGN_ROOTS=str(source)):
+                    runtime = self.manufacturing_runtime()
+                    checked = kicad_call(runtime.executors, 'check_kicad_board', {'project_dir': str(source)})
+                    self.assertEqual(checked.state, CapabilityResultState.SUCCEEDED, checked.failure)
+                    result = kicad_call(runtime.executors, 'export_kicad_manufacturing', {
+                        'work_copy_id': checked.values['work_copy_id'],
+                        'work_copy_revision': checked.values['work_copy_revision'], 'output_dir': 'release'})
+                self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
+                destination_root, unused_root = (project, source) if use_project_root else (source, project)
+                relative = Path('manufacturing/kicad-outputs/release')
+                dest = destination_root / relative
+                self.assertTrue((dest / 'test.drl').is_file())
+                self.assertEqual(set(map(Path, result.values['files_written'])), set(dest.iterdir()))
+                self.assertFalse((unused_root / relative).exists())
+
+    def test_manufacturing_refuses_a_directory_claimed_after_staging(self):
+        checked = self.check()
+        dest = self.project / 'manufacturing/kicad-outputs/production'
+        real_mkdir = os.mkdir
+
+        def mkdir(path, mode=0o777, *, dir_fd=None):
+            if path == dest.name and dir_fd is not None:
+                real_mkdir(path, mode, dir_fd=dir_fd)
+                (dest / 'existing.txt').write_text('another export')
+            return real_mkdir(path, mode, dir_fd=dir_fd)
+
+        runtime = self.manufacturing_runtime()
+        with patch('alx.providers.kicad.os.mkdir', side_effect=mkdir):
+            result = kicad_call(runtime.executors, 'export_kicad_manufacturing', {
+                'work_copy_id': checked['work_copy_id'], 'work_copy_revision': checked['work_copy_revision'],
+                'output_dir': 'production'})
+        self.assertEqual(result.failure['code'], 'export_would_overwrite')
+        self.assertEqual(list(dest.iterdir()), [dest / 'existing.txt'])
+        self.assertEqual((dest / 'existing.txt').read_text(), 'another export')
 
     def test_manufacturing_saved_plot_settings_and_separate_drills(self):
         checked = self.check()
@@ -2118,7 +2191,7 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
         self.assertEqual(result.values['origin'], 'drill/place origin')
         assembly = result.values['assembly']
         self.assertEqual((list(assembly['missing_lcsc']), list(assembly['corrected'])), (['U1'], ['U1']))
-        dest = self.project / 'production/jlc'
+        dest = self.project / 'manufacturing/kicad-outputs/production/jlc'
         self.assertIn('U1,1.0000,2.0000,Top,90', (dest / 'positions.csv').read_text())
         self.assertEqual((dest / 'bom.csv').read_text().splitlines()[1], '10k,U1,Small,')
         with zipfile.ZipFile(dest / 'gerbers.zip') as bundle:
@@ -2147,7 +2220,7 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
         result = kicad_call(runtime.executors, 'export_kicad_manufacturing', {
             'work_copy_id': checked.values['work_copy_id'], 'work_copy_revision': checked.values['work_copy_revision'], 'output_dir': 'production/jlc', 'zip_name': 'g.zip'})
         self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
-        self.assertTrue((self.project / 'production/jlc/g.zip').is_file())
+        self.assertTrue((self.project / 'manufacturing/kicad-outputs/production/jlc/g.zip').is_file())
 
     def _drc_under(self, argv):
         Path(argv[argv.index('--output') + 1]).write_text(json.dumps(
@@ -2184,9 +2257,9 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
             result = kicad_call(runtime.executors, 'export_kicad_manufacturing', {
                 'work_copy_id': checked['work_copy_id'], 'work_copy_revision': checked['work_copy_revision'], 'output_dir': output, 'renames': renames})
             self.assertEqual(result.state, CapabilityResultState.FAILED)
-        (self.project / 'linked').symlink_to(self.root)
+        (self.project / 'manufacturing').symlink_to(self.root)
         result = kicad_call(runtime.executors, 'export_kicad_manufacturing', {
-            'work_copy_id': checked['work_copy_id'], 'work_copy_revision': checked['work_copy_revision'], 'output_dir': 'linked/production'})
+            'work_copy_id': checked['work_copy_id'], 'work_copy_revision': checked['work_copy_revision'], 'output_dir': 'production'})
         self.assertEqual(result.failure['code'], 'path_denied')
 
     def test_references_text_zip_folder_pdf_image_altium_and_icloud(self):
@@ -2392,7 +2465,7 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
             'renames': {'test-job.gbrjob': 'maker.json', 'test-F_Cu.gbr': 'top.gbr',
                         'test-B_Cu.gbr': 'bottom.gbrjob'}})
         self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
-        dest = self.project / 'production'
+        dest = self.project / 'manufacturing/kicad-outputs/production'
         job = json.loads((dest / 'maker.json').read_text())
         self.assertEqual([e['Path'] for e in job['FilesAttributes']], ['top.gbr', 'bottom.gbrjob'])
         self.assertEqual((dest / 'bottom.gbrjob').read_text(), 'X3Y4D01*\n')

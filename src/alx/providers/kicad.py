@@ -2553,16 +2553,23 @@ class KiCadProvider:
             root, meta = self._load(arguments['work_copy_id'])
             if meta.get('taint'):
                 raise KiCadError('work_copy_tainted')
-            relative = Path(arguments['output_dir'])
-            if (relative.is_absolute() or not relative.parts
-                    or any(p in ('.', '..') for p in relative.parts)
-                    # What KiCad keeps beside the design is never written to (review of #208).
-                    or self._source(meta['source']) / relative.parts[0] in not_design(
-                        self._source(meta['source']))):
-                raise KiCadError('path_denied')
             source = self._source(meta['source'])
-            output = source / relative
-            if not output.resolve().is_relative_to(source):
+            name_path = Path(arguments['output_dir'])
+            if (name_path.is_absolute() or not name_path.parts
+                    or '..' in name_path.parts
+                    or source / name_path.parts[0] in not_design(source)):
+                raise KiCadError('path_denied')
+            # An ancestor of the resolved source must stay inside one of the
+            # same locations _source permits before it can anchor the export.
+            write_roots = (*self.design_roots, Path.home().resolve())
+            project_root = next((folder for folder in (source, *source.parents)
+                                 if any(folder.is_relative_to(allowed) for allowed in write_roots)
+                                 and (folder.parent.name == 'Projects'
+                                      or ((folder / 'manufacturing').is_dir()
+                                          and (folder / 'hardware').is_dir()))), source)
+            relative = Path('manufacturing', 'kicad-outputs') / name_path
+            output = project_root / relative
+            if not output.resolve().is_relative_to(project_root):
                 raise KiCadError('path_denied')
             self._source(output)
             # The files are of the revision she names (18 Nov review: the copy could change
@@ -2656,18 +2663,19 @@ class KiCadProvider:
                         raise KiCadError('rename_ambiguous')
                     (final_dir / name).write_bytes(data)
                     files[name] = data
-            # Directory descriptors exclude symlink substitution between validation
-            # and publication. O_EXCL excludes replacement even after preflight.
-            descriptor = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            # Directory descriptors exclude symlinks below the project root.
+            # Claim the export set before writing any files into it.
+            descriptor = os.open(project_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             written = []
             completed = {}
+            inside_source = output.is_relative_to(source)
 
             def record(exports):
                 published = dict(meta.get('exports', {}))
                 published.update(exports)
                 self._save_metadata(root, dict(meta, exports=published))
             try:
-                for part in relative.parts:
+                for part in relative.parts[:-1]:
                     try:
                         os.mkdir(part, dir_fd=descriptor)
                     except FileExistsError:
@@ -2675,12 +2683,13 @@ class KiCadProvider:
                     child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
                     os.close(descriptor)
                     descriptor = child
-                for name in files:
-                    try:
-                        os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-                    except FileNotFoundError:
-                        continue
-                    raise KiCadError('export_would_overwrite')
+                try:
+                    os.mkdir(output.name, dir_fd=descriptor)
+                except FileExistsError as error:
+                    raise KiCadError('export_would_overwrite') from error
+                child = os.open(output.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+                os.close(descriptor)
+                descriptor = child
                 for name, data in files.items():
                     try:
                         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=descriptor)
@@ -2691,15 +2700,16 @@ class KiCadProvider:
                         stream.write(data)
                         stream.flush()
                         os.fsync(stream.fileno())
-                    completed[(relative / name).as_posix()] = hashlib.sha256(data).hexdigest()
+                    if inside_source:
+                        completed[(output / name).relative_to(source).as_posix()] = hashlib.sha256(data).hexdigest()
                 # These exact add-only artifacts are known changes made by AL/X,
                 # not changes to the original board/project snapshot. Keep their
                 # digests separate so subsequent write-back still detects edits
                 # to them or any other change in the original project.
-                record(completed)
+                if completed:
+                    record(completed)
             except Exception as error:
-                # Fully written files stay known, so write-back and a retried
-                # export recognise them; a partial file is never recorded.
+                # Write-back still recognises fully written files in the source.
                 if completed:
                     try:
                         record(completed)
