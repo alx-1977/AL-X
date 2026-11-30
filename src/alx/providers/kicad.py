@@ -2559,10 +2559,14 @@ class KiCadProvider:
                     or '..' in name_path.parts
                     or source / name_path.parts[0] in not_design(source)):
                 raise KiCadError('path_denied')
+            # An ancestor of the resolved source must stay inside one of the
+            # same locations _source permits before it can anchor the export.
+            write_roots = (*self.design_roots, Path.home().resolve())
             project_root = next((folder for folder in (source, *source.parents)
-                                 if folder.parent.name == 'Projects'
-                                 or ((folder / 'manufacturing').is_dir()
-                                     and (folder / 'hardware').is_dir())), source)
+                                 if any(folder.is_relative_to(allowed) for allowed in write_roots)
+                                 and (folder.parent.name == 'Projects'
+                                      or ((folder / 'manufacturing').is_dir()
+                                          and (folder / 'hardware').is_dir()))), source)
             relative = Path('manufacturing', 'kicad-outputs') / name_path
             output = project_root / relative
             if not output.resolve().is_relative_to(project_root):

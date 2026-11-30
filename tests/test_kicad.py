@@ -2073,6 +2073,30 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
                 metadata = self.settings.work_root / checked.values['work_copy_id'] / 'metadata.json'
                 self.assertFalse(json.loads(metadata.read_text()).get('exports'))
 
+    def test_manufacturing_project_root_respects_write_boundary(self):
+        home = self.root / 'home'
+        home.mkdir()
+        for base, use_project_root in ((self.root / 'external', False), (home, True)):
+            with self.subTest(base=base.name):
+                project = base / 'Projects/P0009'
+                source = project / 'hardware/kicad'
+                shutil.copytree(self.project, source)
+                with patch.dict(os.environ, HOME=str(home)), \
+                        patch.dict(self.environment, ALX_KICAD_DESIGN_ROOTS=str(source)):
+                    runtime = self.manufacturing_runtime()
+                    checked = kicad_call(runtime.executors, 'check_kicad_board', {'project_dir': str(source)})
+                    self.assertEqual(checked.state, CapabilityResultState.SUCCEEDED, checked.failure)
+                    result = kicad_call(runtime.executors, 'export_kicad_manufacturing', {
+                        'work_copy_id': checked.values['work_copy_id'],
+                        'work_copy_revision': checked.values['work_copy_revision'], 'output_dir': 'release'})
+                self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
+                destination_root, unused_root = (project, source) if use_project_root else (source, project)
+                relative = Path('manufacturing/kicad-outputs/release')
+                dest = destination_root / relative
+                self.assertTrue((dest / 'test.drl').is_file())
+                self.assertEqual(set(map(Path, result.values['files_written'])), set(dest.iterdir()))
+                self.assertFalse((unused_root / relative).exists())
+
     def test_manufacturing_refuses_a_directory_claimed_after_staging(self):
         checked = self.check()
         dest = self.project / 'manufacturing/kicad-outputs/production'
