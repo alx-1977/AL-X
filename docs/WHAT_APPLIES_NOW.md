@@ -60,7 +60,7 @@ These are the "beyond what he has approved" in exceptions 1, 2 and 5.
 | What | Approved | Decision |
 | --- | --- | --- |
 | KiCad boards and references | read files/folders Friedl points to under home, including iCloud Drive, and configured design folders/libraries; edit her own copies freely using bundled pcbnew and CLI; review the full plain change report before write-back; export renamed Gerbers/drill files add-only into the project's production folder; replace originals only after his yes in that conversation ("please make the adjustments" counts), with backups, board-closed and unchanged-original checks | D-061 amends D-058 |
-| KiCad jobs (one yes per job) | finish the whole job on her copies; stop only for a decision she cannot make, and once after placement before routing when parts move; library parts added as she goes, no yes; one yes to the change order code built writes the project in one go; a part goes in only when complete in the library; replacements strictly drop-in, checked pin by pin | D-085 amends D-061, D-080, D-082, D-082b |
+| KiCad jobs (one yes per job) | finish the whole job on her copies; stop only for a decision she cannot make, and at three stops: schematic before the board changes, placement before routing, the change order before write-back; library parts added as she goes, no yes; one yes to the change order code built writes the project in one go; a part goes in only when complete in the library; replacements strictly drop-in, checked pin by pin | D-085 amends D-061, D-080, D-082, D-082b |
 
 ## Working agreements
 

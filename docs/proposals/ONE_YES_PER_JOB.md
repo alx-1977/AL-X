@@ -20,7 +20,9 @@ Everything else she finishes on her own copy without asking.
    - completes each part in the library first (see below);
    - swaps the parts in;
    - checks the result.
-3. **A stop only where you said it saves work.** If the job moves parts, she stops after placement and before routing, so no routing is wasted on a bad placement. A job that doesn't move parts, like the import clean-up, has no stop in the middle.
+3. **Two stops inside the job, then the change order.** (Corrected by Friedl, 30 Nov: he doesn't yet trust the KiCad tool to finish the schematic and placement unseen.)
+   - **Schematic first.** Every part change, new part or circuit change goes in on the schematic first, new project or existing. She shows it; nothing changes on the board until you approve it.
+   - **Placement.** She places, shows you, and nothing is routed (by her or you) until you approve it.
 4. **End: the change order.** She produces a complete Engineering Change Order (ECO) and opens her copy in KiCad. The list of changes is built by code from her copy compared with your original, so nothing can be left out. It lists:
    - every part added, removed or replaced: reference, old part → new part, and her reason;
    - every library part added or changed;
@@ -72,7 +74,7 @@ The step that places or swaps parts refuses an incomplete part and says what's m
 
 - A change-order step, built by code from her copies compared with your originals. Your yes is tied to that exact change order.
 - Write-back takes one approved change order and writes all of its project files. This replaces the one-write-per-yes limit for KiCad and the six-write cap.
-- The schematic step no longer needs its own yes. The placement stop stays when routing will follow.
+- The schematic and placement stops stay; the routing has no yes of its own and goes in the change order.
 - The place and swap steps check that a part is complete.
 - A job no longer "parks" after each reply, so she doesn't need a "carry on" to start her next action.
 

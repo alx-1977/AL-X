@@ -262,14 +262,13 @@ class KiCadTests(unittest.TestCase):
         self.success('approve_step', step='placement', work_copy_id=moved['work_copy_id'],
                      work_copy_revision=moved['work_copy_revision'])
 
-    def test_the_schematic_and_the_routing_have_no_approval_of_their_own(self):
-        """D-085: they go to him in the change order; only a moved placement stops, before routing."""
+    def test_the_routing_has_no_approval_of_its_own(self):
+        """D-085: the routing goes to him in the change order; the schematic and placement stops stay."""
         checked = self.check()
-        for step in ('schematic', 'routing'):
-            refused = self.call('approve_step', step=step, work_copy_id=checked['work_copy_id'],
-                                work_copy_revision=checked['work_copy_revision'])
-            self.assertEqual(refused.failure['code'], 'arguments_unusable')
-            self.assertIn('change order', refused.failure['recovery']['detail'])
+        refused = self.call('approve_step', step='routing', work_copy_id=checked['work_copy_id'],
+                            work_copy_revision=checked['work_copy_revision'])
+        self.assertEqual(refused.failure['code'], 'arguments_unusable')
+        self.assertIn('change order', refused.failure['recovery']['detail'])
 
     def success(self, name, **arguments):
         result = self.call(name, **arguments)
@@ -939,6 +938,10 @@ class KiCadTests(unittest.TestCase):
         checked = self.check()
         edited = self.success('edit_kicad_work_copy', work_copy_id=checked['work_copy_id'], script=(
             EDIT_SCRIPT + "p.with_suffix('.kicad_sch').write_text('(kicad_sch (version 2))\\n')\n"))
+        self.shown(edited['work_copy_id'])
+        self.failure('step_not_approved', 'change_order', work_copy_id=edited['work_copy_id'])
+        self.success('approve_step', step='schematic', work_copy_id=edited['work_copy_id'],
+                     work_copy_revision=edited['work_copy_revision'])
         written = self.success('write_back_kicad_board', **self.write_args(edited))
         self.assertIn(str(self.project / 'test.kicad_sch'), written['written'])
         self.assertIn('version 2', (self.project / 'test.kicad_sch').read_text())
@@ -1330,30 +1333,33 @@ Path(sys.argv[1]).with_suffix('.kicad_sch').write_text('(kicad_sch (version 2))\
         self.assertIn('(at 5 5)', board)
         self.assertIn('(start 3 4) (end 6 4)', board)
 
-    def test_a_placed_board_goes_back_on_the_change_order_alone(self):
-        # 25 Nov: Friedl routes for now; D-085: a job that adds no copper has no stop before the change order.
+    def test_a_placed_board_goes_back_after_his_placement_approval(self):
+        # 25 Nov: Friedl routes for now, so a placed board is written back before any routing.
         copy = self.check()['work_copy_id']
         moved = self.success('edit_kicad_work_copy', work_copy_id=copy, script=self.MOVE_U1)
+        self.shown(copy)
+        early = self.call('change_order', work_copy_id=copy)
+        self.assertEqual((early.failure['code'], early.failure['recovery']['needs']), ('step_not_approved', 'placement'))
+        self.approve(moved, 'placement')
         self.success('write_back_kicad_board', **self.write_args(moved))
         self.assertIn('(at 5 5)', (self.project / 'test.kicad_pcb').read_text())
 
     def test_write_back_needs_the_change_order_of_this_revision(self):
-        """D-085: his one yes is to a change order code built from exactly this copy."""
+        """D-085: his last yes is to a change order code built from exactly this copy."""
         copy = self.check()['work_copy_id']
         moved = self.success('edit_kicad_work_copy', work_copy_id=copy, script=self.MOVE_U1)
+        self.approve(moved, 'placement')
         args = self.write_args(moved)
         missing = self.call('write_back_kicad_board', **dict(args, change_order_id=''))
         self.assertEqual(missing.failure['code'], 'change_order_required')
-        unshown = self.call('change_order', work_copy_id=copy)
-        self.assertIn('open_in_kicad', unshown.failure['recovery']['detail'])
         order = self.change_order(copy, reasons={'U1': 'clear of the antenna'},
                                   unsure=[{'item': 'U1 rotation', 'suggestion': 'leave as is'}])
         self.assertEqual(list(order['files_to_write']), ['test.kicad_pcb'])
-        self.assertEqual(order['steps']['placement'], 'needs_approval')
+        self.assertEqual(order['steps']['placement'], 'approved')
         self.assertEqual(order['unsure'][0]['item'], 'U1 rotation')
         self.assertEqual(self.call('write_back_kicad_board', **dict(args, change_order_id='0' * 16)).failure['code'],
                          'change_order_required')
-        # A later edit voids it.
+        # A later edit voids it, and a new one is built only on what he is shown.
         nudged = self.success('edit_kicad_work_copy', work_copy_id=copy, script="""
 import sys
 from pathlib import Path
@@ -1363,6 +1369,8 @@ p.write_text(p.read_text().replace('(at 5 5)', '(at 6 5)'))
         stale = self.call('write_back_kicad_board', **dict(self.write_args(nudged),
                                                            change_order_id=order['change_order_id']))
         self.assertEqual(stale.failure['code'], 'change_order_required')
+        unshown = kicad_call(self.runtime.executors, 'change_order', {'work_copy_id': copy})
+        self.assertIn('open_in_kicad', unshown.failure['recovery']['detail'])
         self.assertIn('(uuid "footprint-id")', (self.project / 'test.kicad_pcb').read_text())
         self.success('write_back_kicad_board', **self.write_args(nudged))
         self.assertIn('(at 6 5)', (self.project / 'test.kicad_pcb').read_text())
@@ -1431,20 +1439,31 @@ p.write_text(p.read_text().replace('(at 5 5)', '(at 6 5)'))
                                         'b 3.json', 'Board 1.kicad_pcb', 'Board.kicad_pcb']),
                          {'fp-lib-table 2', 'a 12.pretty/x.kicad_mod', 'b 3.json'})
 
-    def test_the_board_may_change_with_the_schematic_in_one_go(self):
-        """D-085: the schematic needs no approval of its own; it goes to him in the change order."""
+    def test_nothing_on_the_board_changes_before_the_schematic_is_approved(self):
+        """Friedl, 30 Nov: every part change goes in on the schematic first, and the board changes
+        only after he approved it."""
         (self.project / 'test.kicad_sch').write_text('(kicad_sch (version 1))\n')
         copy = self.check()['work_copy_id']
-        both = self.success('edit_kicad_work_copy', work_copy_id=copy, script=self.CHANGE_SCHEMATIC + self.MOVE_U1)
-        self.assertEqual(dict(both['steps']), {'schematic': 'changed', 'placement': 'needs_approval',
-                                               'routing': 'unchanged'})
-        approved = self.approve(both, 'placement')
+        result = self.call('edit_kicad_work_copy', work_copy_id=copy, script=self.CHANGE_SCHEMATIC + self.MOVE_U1)
+        self.assertEqual(result.failure['code'], 'step_not_approved')
+        self.assertEqual(result.failure['recovery']['needs'], 'schematic')
+        drawn = self.success('edit_kicad_work_copy', work_copy_id=copy, script=self.CHANGE_SCHEMATIC)
+        self.assertEqual(dict(drawn['steps']), {'schematic': 'needs_approval', 'placement': 'unchanged',
+                                                'routing': 'unchanged'})
+        self.failure('step_not_approved', 'approve_step', step='placement', work_copy_id=copy,
+                     work_copy_revision=drawn['work_copy_revision'])
+        self.approve(drawn, 'schematic')
+        moved = self.success('edit_kicad_work_copy', work_copy_id=copy, script=self.MOVE_U1)
+        self.assertEqual(dict(moved['steps']), {'schematic': 'approved', 'placement': 'needs_approval',
+                                                'routing': 'unchanged'})
+        approved = self.approve(moved, 'placement')
         self.assertEqual(approved['steps']['placement'], 'approved')
-        # An approval is of the revision he saw.
         routed = self.success('edit_kicad_work_copy', work_copy_id=copy, script=self.ADD_TRACK)
-        self.failure('work_copy_changed', 'approve_step', step='placement', work_copy_id=copy,
-                     work_copy_revision=both['work_copy_revision'])
         self.assertEqual(routed['steps']['routing'], 'changed')
+        # An approval is of the revision he saw.
+        self.failure('work_copy_changed', 'approve_step', step='placement', work_copy_id=copy,
+                     work_copy_revision=moved['work_copy_revision'])
+        self.success('write_back_kicad_board', **self.write_args(routed))
 
     def test_a_schematic_only_change_is_compared_afresh_before_write_back(self):
         """Review of #247: the board DRC is reused after a schematic-only edit; the schematic
@@ -1459,6 +1478,7 @@ p.write_text(p.read_text().replace('(at 5 5)', '(at 6 5)'))
         # KiCad's netlist of the edited schematic: it now has a part the board does not.
         self.netlists = [[('A', 'U1', '1'), ('A', 'U9', '1')]] * 4
         drc_runs = len([c for c in self.calls if c[1:3] == ['pcb', 'drc']])
+        self.approve(edited, 'schematic')
         result = self.call('write_back_kicad_board', **self.write_args(edited))
         self.assertEqual(result.failure['code'], 'schematic_board_differ')
         self.assertTrue(result.failure['recovery']['new_mismatches'])

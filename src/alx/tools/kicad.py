@@ -213,12 +213,13 @@ _ACTION_DEFINITIONS = (
         'never a step; where the pad is the wider one, no taper; inside an antenna clearance '
         "follow the manufacturer's geometry exactly. Every check and edit report lists "
         'layout_rules findings (steps where copper meets a narrower pad); clear them, or say '
-        'why one stands, before showing a board. Board work goes in Friedl\'s order: schematic, '
-        'placement, routing, done whole on your copy and shown to him at the end in one change_order '
-        '(D-085). The one stop: when parts moved, no copper can be added until he approves the '
-        'placement with approve_step; an edit that adds copper before that is undone with '
-        'step_not_approved. steps gives the schematic and routing as unchanged or changed, and the '
-        'placement as unchanged, approved, adjusted or needs_approval. '
+        'why one stands, before showing a board. Board work goes in Friedl\'s order with three stops: '
+        'the schematic, shown and approved with approve_step before the board can change; the '
+        'placement, approved before copper can be added; then one change_order, whose yes writes it '
+        'all back (D-085). An edit that gets ahead is undone with step_not_approved naming the step '
+        'he must see. steps gives the schematic as unchanged, approved or needs_approval, the '
+        'placement as unchanged, approved, adjusted, needs_approval or waiting, and the routing as '
+        'unchanged or changed. '
         'change_report.compared_to_original lists DRC findings his original did not have (new, '
         'new_findings), how many it no longer has (resolved), and schematic/board disagreements '
         'that are new (schematic_vs_board_new) - judge the work by these, not by totals.',
@@ -424,12 +425,13 @@ CONFIRM_READINGS = CapabilityDefinition('confirm_layout_readings',
 
 
 APPROVE_STEP = CapabilityDefinition('approve_step',
-    "Record Friedl's approval of a board copy's placement, as he saw it open in KiCad, before any "
-    'routing (D-085): the one stop inside a job that moves parts, so no routing is spent on a placement '
-    'he would not take. step is placement. The schematic and the routing need no approval of their own: '
-    'they go to him in the change order. Needs his approval of this exact call. Ask only after showing '
-    'him the board, current, with open_in_kicad. work_copy_revision is the revision he saw: a later edit '
-    'refuses with work_copy_changed. A placement unchanged from his original needs no approval. '
+    "Record Friedl's approval of one step of a board work copy, as he saw it open in KiCad: step is "
+    'schematic (before the board changes: every part change, new part or circuit change goes in on the '
+    'schematic first) or placement (before any routing). The routing has no approval of its own: it goes '
+    'to him in the change order (D-085). Needs his approval of this exact call. Ask only after showing '
+    'him that step, current, with open_in_kicad (the schematic for schematic, the board for placement). '
+    'work_copy_revision is the revision he saw: a later edit refuses with work_copy_changed. The placement '
+    'needs the schematic unchanged or approved first. A step unchanged from his original needs no approval. '
     "Returns every step's state.",
     obj({'work_copy_id': S, 'work_copy_revision': S, 'step': S}),
     obj({'step': S, 'steps': MAP, 'work_copy_id': S, 'work_copy_revision': S}),
@@ -440,8 +442,9 @@ CHANGE_ORDER = CapabilityDefinition('change_order',
     'nothing is left out: every part added, removed, replaced or changed (reference, old and new part, '
     'value, footprint, MPN, maker, LCSC, your reason), each new library part and whether it is complete, '
     'its JLC stock as of the catalogue date, the steps, DRC and ERC findings new or fixed against his '
-    'original, the files write_back will write, and what you are unsure of with your suggestion. Do the '
-    'whole job first; then open the copy for him with open_in_kicad, build the change order, tell him it '
+    'original, the files write_back will write, and what you are unsure of with your suggestion. It comes '
+    'after his schematic and placement approvals, never instead of them. When the job is done, open the '
+    'copy for him with open_in_kicad, build the change order, tell him it '
     'plainly in one message with your questions, and ask for write_back with its change_order_id: his '
     'one yes writes it all. reasons maps a reference to why you changed it; unsure is [{item, '
     'suggestion}]. Any later change to the copy needs a new change order.',
@@ -547,10 +550,10 @@ SWAP_PART = CapabilityDefinition('swap_part',
     'value change, a reel variant), the schematic then the board. part is the library symbol '
     'LIBRARY:NAME from find_part, complete in the library (D-085); refs may hold ranges ("C94-C96"). '
     'The first call swaps the schematic symbols in place (value, footprint and fields from the library '
-    'part; a moved pin is wired back); call again with the same refs for the board footprints, every '
-    'pad keeping its net and taking the part\'s fields. No approval between: it all goes to him in the '
-    'change order, unless parts moved and you will route (next says). Every check of edit applies, and '
-    'a refused swap is undone with why. side says which was done (none when both already match).',
+    'part; a moved pin is wired back); show him the schematic and approve_step schematic. The next call '
+    'swaps the board footprints in place, every pad keeping its net and taking the part\'s fields. Every '
+    'check of edit applies, and a refused swap is undone with why. side says which was done (none when '
+    'both already match).',
     obj({'work_copy_id': S, 'refs': array(S), 'part': S}),
     obj({'work_copy_id': S, 'work_copy_revision': S, 'part': S, 'footprint': S, 'side': S,
          'swapped': array(S), 'next': S, 'stdout': S, 'stderr': S, 'change_report': CHANGE_REPORT,
@@ -757,8 +760,9 @@ DEFINITION = CapabilityDefinition(KICAD,
     'nets and keep-outs; read_reference reads PDFs page by page. Then edit a work copy, '
     'check it (DRC), analyse copper, simulate a circuit, export manufacturing files or apply '
     'an approved copy to his project. action names which; its fields are listed per action '
-    'below. A job is done whole on your copies and ends in one change_order and one yes (D-085). '
-    'export, write_back, approve_step (placement, before routing) and confirm_layout_readings need his '
+    'below. A board job stops for his yes on the schematic, then on the placement, then on one '
+    'change_order that writes it all back (D-085). '
+    'export, write_back, approve_step and confirm_layout_readings need his '
     'approval of the exact call; every other action is free, save_library included. Each action below lists its fields and the ones it requires. ' + ' '.join(
         f'[{name.value}] fields: {", ".join(definition.input_schema.properties) or "none"}; '
         f'required: {", ".join(definition.input_schema.required) or "none"}. {definition.purpose}'

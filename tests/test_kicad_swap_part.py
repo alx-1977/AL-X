@@ -256,7 +256,18 @@ class RealSwap(unittest.TestCase):
             copy = runtime.provider._load(work)[0] / "project"
             self.assertEqual(placed_symbols(copy)["R1"][0], RESISTOR)
             self.assertEqual(placed_symbols(copy)["R3"][0], "Device:R")
-            # No approval between the schematic and the board: it goes to him in the change order (D-085).
+            early = call("swap_part", work_copy_id=work, refs=["R1-R2"], part=RESISTOR)
+            self.assertEqual(early.failure["code"], "step_not_approved", early.failure)
+            # He approves what he was shown (17 Nov): the copy is opened for him first.
+            provider = runtime.provider
+            provider.render_folder = root / "renders"
+            provider.viewer_settle_seconds = 0
+            provider.open_viewer = lambda what, path, index: type("V", (), {"terminate": lambda self: None})()
+            provider.capture_screen = lambda target: Path(target).write_bytes(b"png")
+            call("open_in_kicad", work_copy_id=work, what="schematic")
+            approved = call("approve_step", work_copy_id=work, step="schematic",
+                            work_copy_revision=first.values["work_copy_revision"])
+            self.assertEqual(approved.state, CapabilityResultState.SUCCEEDED, approved.failure)
             second = call("swap_part", work_copy_id=work, refs=["R1-R2"], part=RESISTOR)
             self.assertEqual(second.state, CapabilityResultState.SUCCEEDED, second.failure)
             self.assertEqual((second.values["side"], list(second.values["swapped"])), ("board", ["R1", "R2"]))
@@ -270,19 +281,22 @@ class RealSwap(unittest.TestCase):
             other = "FireFli_Resistors:RC0603FR-07100KL"
             value = call("swap_part", work_copy_id=work, refs=["R1"], part=other)
             self.assertEqual(value.values["side"], "schematic", value.failure)
+            call("open_in_kicad", work_copy_id=work, what="schematic")
+            again = call("approve_step", work_copy_id=work, step="schematic",
+                         work_copy_revision=value.values["work_copy_revision"])
+            self.assertEqual(again.state, CapabilityResultState.SUCCEEDED, again.failure)
             fields = call("swap_part", work_copy_id=work, refs=["R1"], part=other)
             self.assertEqual((fields.values["side"], list(fields.values["swapped"])), ("board", ["R1"]), fields.failure)
             board = (copy / "board.kicad_pcb").read_text()
             self.assertIn('"RC0603FR-07100KL"', board)
             self.assertEqual(board.count('(footprint "FireFli_Resistors:R_0603_1608Metric"'), 2)
             self.assertEqual(call("swap_part", work_copy_id=work, refs=["R1"], part=other).values["side"], "none")
-            # The change order lists both swaps, from the copy against his original.
-            provider = runtime.provider
-            provider.render_folder = root / "renders"
-            provider.viewer_settle_seconds = 0
-            provider.open_viewer = lambda what, path, index: type("V", (), {"terminate": lambda self: None})()
-            provider.capture_screen = lambda target: Path(target).write_bytes(b"png")
+            # The change order lists both swaps, from the copy against his original; the new
+            # footprints moved pads, so his placement approval comes first.
             call("open_in_kicad", work_copy_id=work, what="board")
+            placed = call("approve_step", work_copy_id=work, step="placement",
+                          work_copy_revision=fields.values["work_copy_revision"])
+            self.assertEqual(placed.state, CapabilityResultState.SUCCEEDED, placed.failure)
             order = call("change_order", work_copy_id=work, reasons={"R1": "100k divider"})
             self.assertEqual(order.state, CapabilityResultState.SUCCEEDED, order.failure)
             parts = {entry["ref"]: entry for entry in order.values["parts"]}

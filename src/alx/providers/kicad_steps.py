@@ -2,9 +2,10 @@
 then one change order and write-back.
 
 Mechanics only. Each step is a fingerprint of what Friedl looks at in it: the
-schematic files, where every part sits, and the copper. Only a placement that
-moved needs his approval, and only before copper is added; the rest goes to him
-in the change order. Nothing here reads his words or decides what a change means.
+schematic files, where every part sits, and the copper. A changed schematic needs
+his approval before the board changes, and a moved placement before copper is
+added; the routing goes to him in the change order. Nothing here reads his words
+or decides what a change means.
 """
 from __future__ import annotations
 
@@ -135,9 +136,10 @@ def original_of(steps: dict) -> dict:
 
 
 def step_status(original: dict, approvals: dict, current: dict) -> dict:
-    """Each step as it stands against his original: the schematic and the routing unchanged or
-    changed; the placement unchanged, approved, adjusted (moved since his approval) or
-    needs_approval, which matters only before copper is added (D-085)."""
+    """Each step as it stands against his original: the schematic unchanged, approved or
+    needs_approval; the placement unchanged, approved, adjusted (moved since his approval),
+    needs_approval or waiting (on the schematic); the routing unchanged or changed, for the
+    change order (D-085)."""
     # Records from before #257 counted keepouts as routing, and placement as footprints only. Such a
     # placement stands only while the keepouts are as his original had them, or as a record saw them
     # (review of #257: tracks added later must not undo it).
@@ -154,23 +156,31 @@ def step_status(original: dict, approvals: dict, current: dict) -> dict:
             name == 'routing' and stored == current.get('routing_with_keepouts')) or (
             name == 'placement' and bool(legacy) and stored == current.get('placement_footprints')))
 
-    # D-085: the schematic and the routing go to Friedl in the change order, not step by step.
-    # The one stop is the placement, before any copper is added, so no routing is spent on a
-    # placement he would not take.
-    status = {'schematic': 'unchanged' if same('schematic', original.get('schematic')) else 'changed'}
+    # Three stops (Friedl, 30 Nov): the schematic before the board changes, the placement before
+    # copper is added, and the change order before anything is written. The routing goes to him
+    # in the change order.
+    status = {}
+    record = approvals.get('schematic') or {}
     placed = approvals.get('placement') or {}
     later = approvals.get('routing') or {}
+    if same('schematic', original.get('schematic')):
+        status['schematic'] = 'unchanged'
+    elif any(same('schematic', r.get('schematic')) for r in (record, placed, later) if r):
+        status['schematic'] = 'approved'
+    else:
+        status['schematic'] = 'needs_approval'
+    schematic_ok = status['schematic'] != 'needs_approval'
     if same('placement', original.get('placement')):
         status['placement'] = 'unchanged'
-    elif (placed and same('placement', placed.get('placement'))) or (
-            later and same('placement', later.get('placement'))):
+    elif any(r and same('schematic', r.get('schematic')) and same('placement', r.get('placement'))
+             for r in (placed, later)):
         status['placement'] = 'approved'
-    elif placed:
+    elif placed and same('schematic', placed.get('schematic')):
         # Parts nudged after he approved the placement, while routing (17 Nov: C1 moved 0.2 mm
         # for Würth's gap); shown to him with the rest in the change order.
         status['placement'] = 'adjusted'
     else:
-        status['placement'] = 'needs_approval'
+        status['placement'] = 'needs_approval' if schematic_ok else 'waiting'
     status['routing'] = 'unchanged' if same('routing', original.get('routing')) else 'changed'
     return status
 
@@ -201,16 +211,21 @@ def ready(status: dict, step: str) -> bool:
 def edit_refusal(before: dict, after: dict, original: dict, approvals: dict):
     """Why an edit breaks the order, or None.
 
-    Copper may be added only once Friedl has approved a placement that moved; everything
-    else goes to him in the change order (D-085).
+    Parts may move and copper may be removed only once the schematic is
+    approved; copper may be added only once the placement is approved too.
     """
     status = step_status(original, approvals, after)
     added = Counter(after['copper']) - Counter(before['copper'])
     # A keepout added at placement is the part's clearance, not routing.
     added -= Counter(after.get('rule_areas') or {}) - Counter(before.get('rule_areas') or {})
+    removed = Counter(before['copper']) - Counter(after['copper'])
     if added and not ready(status, 'placement'):
-        return {'needs': 'placement', 'detail': 'new copper before Friedl approved the placement',
+        needs = 'schematic' if not ready(status, 'schematic') else 'placement'
+        return {'needs': needs, 'detail': 'new copper before Friedl approved the %s' % needs,
                 'copper_added': sum(added.values()), 'steps': status}
+    if (after['placement'] != before['placement'] or removed) and not ready(status, 'schematic'):
+        return {'needs': 'schematic', 'detail': 'the board changed before Friedl approved the schematic',
+                'steps': status}
     return None
 
 

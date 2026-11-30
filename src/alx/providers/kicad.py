@@ -38,7 +38,7 @@ from alx.providers.kicad_style import label_violations, orientation_violations, 
 from alx.providers.kicad_rules import check_layout_rules
 from alx.providers.kicad_rf_feed import rf_feed_findings
 from alx.providers.kicad_errors import errors_to_show
-from alx.providers.kicad_steps import (STEPS, edit_refusal, his_own_steps, original_of, routing_added, fingerprints, parity_mismatches,
+from alx.providers.kicad_steps import (STEPS, edit_refusal, his_own_steps, original_of, routing_added, fingerprints, parity_mismatches, ready,
                                         keepouts_digest, rule_areas, shown_mismatch,
                                       step_status)
 from alx.providers.reference_file import reference_path, read_reference, archive_entries, read_bytes, credential_path
@@ -1245,7 +1245,7 @@ class KiCadProvider:
                                 'script': schematic_script(symbols, part), 'symbols': [part],
                                 'intent': [{'op': 'swap', 'ref': ref, 'part': part} for ref in on_schematic]})
             return dict(edited, **base, side='schematic', swapped=on_schematic,
-                        next='swap_part again with the same refs for the board')
+                        next='show him the schematic and approve_step schematic; then swap_part again for the board')
         index = board_index((project / meta['board']).read_text())
         on_board = board_state(index)[0]
         missing = [ref for ref in refs if ref not in on_board]
@@ -1264,6 +1264,12 @@ class KiCadProvider:
         if not to_change:
             return dict(base, work_copy_revision=revision, side='none', swapped=[],
                         next='every part named is already %s on the schematic and %s on the board' % (part, footprint))
+        status = step_status(self._original_steps(root, meta), meta.get('approvals', {}),
+                             fingerprints(project, meta['board']))
+        if not ready(status, 'schematic'):
+            raise KiCadError('step_not_approved', {'needs': 'schematic', 'steps': status,
+                                                   'detail': 'show him the swapped schematic and approve_step '
+                                                             'schematic before the board changes'})
         edited = self.edit({'work_copy_id': work_copy_id, 'work_copy_revision': revision,
                             'script': board_script(to_change, footprint, wanted,
                                                    keep=tuple(ref for ref in to_change if ref not in new_footprint)),
@@ -1274,7 +1280,7 @@ class KiCadProvider:
                     next=('the parts moved: show him the placement and approve_step placement before any '
                           'routing (tracks to the old pads may end short of the new ones)'
                           if edited.get('steps', {}).get('placement') == 'needs_approval' else
-                          'go on with the job; it goes to him in the change order'))
+                          'go on with the job; the board goes to him in the change order'))
 
     def select(self, arguments):
         """Find Similar on a board: the objects of one kind matching every filter, from the board
@@ -4146,12 +4152,13 @@ class KiCadProvider:
         return None
 
     def approve_step(self, arguments):
-        """Friedl approved the placement of her copy as he saw it, before any routing (D-082, D-085)."""
+        """Friedl approved the schematic (before the board changes) or the placement (before any
+        routing) of her copy, as he saw it (D-082, D-085)."""
         step = arguments.get('step')
-        if step != 'placement':
+        if step not in ('schematic', 'placement'):
             raise KiCadError('arguments_unusable', {'detail': (
-                'only the placement is approved on its own, before routing; the schematic and the routing '
-                'go to him in the change order (D-085)') if step in STEPS else 'step is placement'})
+                'the routing has no approval of its own: it goes to him in the change order (D-085)')
+                if step == 'routing' else 'step is schematic or placement'})
         with self._locked(arguments['work_copy_id']):
             root, meta = self._load(arguments['work_copy_id'])
             if meta.get('taint'):
@@ -4161,17 +4168,20 @@ class KiCadProvider:
             revision = self._revision(root)
             if revision != arguments['work_copy_revision']:
                 raise KiCadError('work_copy_changed')
-            refusal = self._shown_refusal(root, meta, revision, 'board')
+            refusal = self._shown_refusal(root, meta, revision, 'schematic' if step == 'schematic' else 'board')
             if refusal:
                 raise KiCadError('arguments_unusable', {'detail': refusal})
             current = fingerprints(root / 'project', meta['board'])
             original = self._original_steps(root, meta)
             approvals = dict(meta.get('approvals', {}))
             status = step_status(original, approvals, current)
-            if status['placement'] != 'unchanged':
-                # The copper he saw with this placement.
-                approvals['placement'] = {name: current[name] for name in ('schematic', 'placement')}
-                approvals['placement']['routing_seen'] = current['routing']
+            if step == 'placement' and not ready(status, 'schematic'):
+                raise KiCadError('step_not_approved', {'needs': 'schematic', 'steps': status})
+            if status[step] != 'unchanged':
+                approvals[step] = {name: current[name] for name in STEPS[:STEPS.index(step) + 1]}
+                if step == 'placement':
+                    # The copper he saw with this placement.
+                    approvals[step]['routing_seen'] = current['routing']
                 self._save_metadata(root, dict(meta, approvals=approvals))
             return {'step': step, 'steps': step_status(original, approvals, current),
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': revision}
@@ -4266,6 +4276,11 @@ class KiCadProvider:
                 raise KiCadError('arguments_unusable', {'detail': 'a library copy is saved with save_library; '
                                                         'the change order is of a board copy'})
             revision = self._revision(root, meta)
+            steps = self._step_status(root, meta)
+            if not ready(steps, 'placement'):
+                # The change order comes after his schematic and placement stops, never instead of them.
+                raise KiCadError('step_not_approved', {
+                    'needs': 'schematic' if not ready(steps, 'schematic') else 'placement', 'steps': steps})
             refusal = self._shown_refusal(root, meta, revision)
             if refusal:
                 raise KiCadError('arguments_unusable', {'detail': refusal})
@@ -4290,7 +4305,6 @@ class KiCadProvider:
             _totals, signatures = self._board_drc(root, meta)
             drc = self._compared(root, meta, signatures)
             erc = self._erc(root, meta, against_original=True)
-            steps = self._step_status(root, meta)
             files = self._changed_files(root, meta)
             order = {
                 'work_copy_revision': revision, 'project': str(meta['source']),
@@ -4410,6 +4424,11 @@ class KiCadProvider:
                     'build the change order of this revision with change_order, show it to him, and ask for '
                     'write_back with its change_order_id') if not order or order.get('revision') !=
                     arguments['work_copy_revision'] else 'change_order_id is %s for this revision' % order['id']})
+            status = self._step_status(root, meta)
+            if not ready(status, 'placement'):
+                raise KiCadError('step_not_approved', {
+                    'needs': next(step for step in STEPS if status[step] in ('needs_approval', 'waiting')),
+                    'steps': status})
             parity = self._compared_parity(root, meta)
             if not parity['available'] and any(name.endswith('.kicad_sch')
                                                for name in design_inventory(root / 'project')):

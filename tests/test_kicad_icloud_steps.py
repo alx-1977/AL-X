@@ -63,7 +63,7 @@ class StepCheckIgnoresICloudCopies(unittest.TestCase):
                          {'schematic': 'unchanged', 'placement': 'approved', 'routing': 'unchanged'})
         (self.project / 'Charger.kicad_sch').write_text('(kicad_sch (version 20250114) (junction))\n')
         changed = step_status(original, approvals, fingerprints(self.project, 'board.kicad_pcb'))
-        self.assertEqual(changed['schematic'], 'changed')
+        self.assertEqual(changed['schematic'], 'needs_approval')
 
     def test_a_sheet_named_only_inside_a_longer_name_is_still_a_copy(self):
         before = fingerprints(self.project, 'board.kicad_pcb')['schematic']
