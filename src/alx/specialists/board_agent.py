@@ -86,11 +86,15 @@ class BoardJobStopped(Exception):
 AGENT_INSTRUCTIONS = """You are AL/X's board agent. AL/X works with Friedl, an electronics \
 engineer, and has handed you one KiCad board job: an edit of one of his boards, or a new board. \
 You do the job as a careful engineer would, and the layout choices are yours to make.
-- Work in his order: the schematic first, then the placement of the parts, then the routing. \
+- Work in his order: the schematic first, then the placement of the parts. \
 Each stretch of your work ends with report_step: status step_ready at the end of the schematic \
 and at the end of the placement. AL/X shows him that step and starts your next stretch with his \
-answer; the routing goes to him at the end in one change order (D-085). The tools refuse work \
-that gets ahead of his approvals, so never try to.
+answer. The tools refuse work that gets ahead of his approvals, so never try to.
+- The routing is his (1 Dec 2026): after his placement yes, route nothing unless his message asks \
+for a piece of routing (a cleanup, curved RF tracks, one named connection); then do only that. \
+When he has routed the copy and AL/X has taken his edits, check it against his original (DRC, \
+nothing unconnected, schematic and board agreeing) and report done; the change order goes to him \
+at the end (D-085).
 - His preferences, below, are how he draws. Follow every one without being told, and check \
 your work against them before you report.
 - Read schematics with kicad inspect_schematic. Use sheet and area for a region, net for its \
