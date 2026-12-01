@@ -175,7 +175,7 @@ def view(path: Path, data: dict, start: int = 0, total: int | None = None) -> di
     pins, used, index = {}, 0, max(0, start)
     while index < len(ordered):
         number, pin = ordered[index]
-        text = " | ".join(str(pin[k]) for k in ("name", "function", "note") if pin.get(k))
+        text = " | ".join(str(pin[k]) for k in ("name", "kind", "function", "note") if pin.get(k))
         line = "%s (%s p.%s)" % (text, pin.get("source", "?"), pin.get("page", "?"))
         if pins and used + len(line) > PIN_PAGE_CHARACTERS:
             break
@@ -189,6 +189,10 @@ def view(path: Path, data: dict, start: int = 0, total: int | None = None) -> di
            "pins": pins, "pin_count": len(ordered), "notes": notes, "updated": data.get("updated") or "",
            "file": str(path), "fits": data.get("fits") or "",
            "index": ["%s: p.%s" % (item["topic"], item["page"]) for item in data.get("index") or []],
+           "category": data.get("category") or "",
+           "specs": ["%s%s: %s %s (%s, %s p.%s)" % (s["name"], " @ " + s["condition"] if s.get("condition") else "",
+                                                 s["value"], s.get("unit", ""), s["better"], s.get("source", "?"),
+                                                 s.get("page", "?")) for s in (data.get("specs") or {}).values()],
            **_held(data, total)}
     if index < len(ordered):
         out["next_start"] = index
@@ -241,15 +245,16 @@ def _page(value, where: str) -> int:
 
 
 def save(library: Path, part: str, *, source: str = "", aliases=(), description: str = "",
-         pins=(), notes=(), index=(), fits: str = "") -> tuple[Path, dict, dict]:
+         pins=(), notes=(), index=(), fits: str = "", category: str = "", specs=()) -> tuple[Path, dict, dict]:
     """Merge new facts into the part's file; returns (path, data, counts saved).
 
     A pin given again replaces what was held for that pin; a note already held
     (same words) is not added twice. Every pin and note names its page in source.
     """
     part = _text(part, "part", 100, required=True)
-    pins, notes, sections = list(pins or ()), list(notes or ()), list(index or ())
-    if (pins or notes or sections) and not str(source or "").strip():
+    from alx.providers.kicad_compare import CATEGORIES, KINDS, CompareError, check_spec, spec_key
+    pins, notes, sections, specs = list(pins or ()), list(notes or ()), list(index or ()), list(specs or ())
+    if (pins or notes or sections or specs) and not str(source or "").strip():
         raise FactsError("source is needed with pins or notes: the datasheet (or document) path they are read from")
     label = Path(str(source)).name if source else ""
     folder = library / FOLDER
@@ -268,7 +273,10 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
             if not isinstance(pin, Mapping):
                 raise FactsError("pins[%d] must be an object" % index)
             number = _text(pin.get("number"), "pins[%d].number" % index, 20, required=True)
-            entry = {"name": _text(pin.get("name"), "pins[%d].name" % index, 100, required=True),
+            kind = _text(pin.get("kind"), "pins[%d].kind" % index, 20)
+            if kind and kind not in KINDS:
+                raise FactsError("pins[%d].kind is one of %s" % (index, ", ".join(KINDS)))
+            entry = {"name": _text(pin.get("name"), "pins[%d].name" % index, 100, required=True), "kind": kind,
                      "function": _text(pin.get("function"), "pins[%d].function" % index, MAX_SHORT),
                      "note": _text(pin.get("note"), "pins[%d].note" % index, MAX_SHORT),
                      "source": label, "page": _page(pin.get("page"), "pins[%d]" % index)}
@@ -315,6 +323,31 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
                 counts["aliases"] += 1
         if len(stored_aliases) > MAX_ALIASES:
             raise FactsError("more than %d aliases" % MAX_ALIASES)
+        # A part's kind and its ratings, so a replacement is compared by code (1 Dec 2026).
+        category = _text(category, "category", 20) or data.get("category", "")
+        if category and category not in CATEGORIES:
+            raise FactsError("category is one of %s" % ", ".join(CATEGORIES))
+        if specs and not category:
+            raise FactsError("specs need the part's category (%s)" % ", ".join(CATEGORIES))
+        stored_specs = dict(data.get("specs") or {})
+        for number, item in enumerate(specs):
+            if not isinstance(item, Mapping):
+                raise FactsError("specs[%d] must be an object" % number)
+            name = _text(item.get("name"), "specs[%d].name" % number, 40, required=True)
+            condition = _text(item.get("condition"), "specs[%d].condition" % number, 60)
+            value = item.get("value")
+            if isinstance(value, str):
+                value = _text(value, "specs[%d].value" % number, 40, required=True)
+            try:
+                unit, better = check_spec(category, name, _text(item.get("unit"), "specs[%d].unit" % number, 12),
+                                          str(item.get("better") or ""), value)
+            except CompareError as error:
+                raise FactsError("specs[%d]: %s" % (number, error)) from error
+            stored_specs[spec_key(name, condition)] = {
+                k: v for k, v in {"name": name, "condition": condition, "value": value, "unit": unit,
+                                  "better": better, "source": label,
+                                  "page": _page(item.get("page"), "specs[%d]" % number)}.items() if v != ""}
+            counts["specs"] = counts.get("specs", 0) + 1
         description = _text(description, "description", MAX_SHORT)
         sources = list(data.get("sources") or [])
         if source and str(source) not in sources:
@@ -324,6 +357,10 @@ def save(library: Path, part: str, *, source: str = "", aliases=(), description:
                     updated=date.today().isoformat())
         if description:
             data["description"] = description
+        if category:
+            data["category"] = category
+        if stored_specs:
+            data["specs"] = stored_specs
         # The library symbol these pins land on when the part is not one itself (the M-SoM on the
         # M.2 connector symbol): its pins count whether the pin table is complete.
         fits = _text(fits, "fits", 100)

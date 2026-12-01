@@ -103,11 +103,19 @@ class LibraryAlternatives(unittest.TestCase):
             settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder / "designs")},
                                                       folder / "storage")
             provider = KiCadProvider(settings, lambda exe, args: None)
+            provider._firefli_library = lambda: root
+            # Only a drop-in becomes an alternative: both parts' facts are kept first.
+            from alx.providers.kicad_facts import save
+            for part in ("AO3400A", "WSD2098DN23"):
+                save(root, part, source="ds.pdf", category="mosfet",
+                     pins=[{"number": "1", "name": "G", "kind": "input", "page": 1}],
+                     specs=[{"name": "vds", "value": 30 if part == "AO3400A" else 20, "unit": "V", "page": 2}])
             provider.jlc_lookup = lambda code: listing(code, 100, mpn="WSD2098DN23")
             copy = provider.copy_library({"library_dir": str(root)})["work_copy_id"]
             done = provider.add_alternative({"work_copy_id": copy, "part": "FireFli_Semiconductors:AO3400A",
                                              "lcsc": "C148379"})
-            self.assertEqual((done["added"], done["fields"], done["mpn"]), (True, "Alt", "WSD2098DN23"))
+            self.assertEqual((done["added"], done["fields"], done["mpn"], done["tier"]), (True, "Alt", "WSD2098DN23", "B"))
+            self.assertEqual(done["worse"], ["vds: 20 V, the original 30"])
             written = (settings.work_root / copy / "project" / "symbols" / "FireFli_Semiconductors.kicad_sym").read_text()
             own = written[written.index('(symbol "AO3400A"'):written.index('(symbol "AO3400A_0_1"')]
             self.assertIn('(property "Alt LCSC" "C148379"', own)

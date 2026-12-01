@@ -231,6 +231,7 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
                 entry['need'] = enough
                 entry['source'] = 'drop-in'
                 entry['reason'] = str(sub.get('reason') or '').strip()[:300]
+                entry['warnings'] = entry['warnings'] + ['weaker: %s' % w for w in line.get('worse', ())]
             continue
         if line['lcsc'] in leave_out or (line['refs'] and set(line['refs']) <= leave_out):
             entry['source'] = 'not fitted'

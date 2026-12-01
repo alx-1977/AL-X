@@ -504,8 +504,9 @@ CHECK_STOCK = CapabilityDefinition('check_stock',
     'JLC\'s live assembly stock for every BOM line of a board work copy (work_copy_id) for boards boards, '
     'and the part each line would take in his order (1 Dec 2026): the primary part; else the alternative its '
     'FireFli library part lists; else a drop-in given in substitutes [{for: the primary LCSC number, lcsc, '
-    'reason}], checked for stock (a JLC package named differently is a warning to show him) and, for parts other than resistors, capacitors and '
-    'inductors, the same pin numbers from both parts\' kept facts (part_facts), giving a pin table; else '
+    'reason, part (its part number when JLC writes it differently), same_function}], checked for stock (a '
+    'JLC package named differently is a warning to show him) and with compare_parts: a tier C part is '
+    'refused, a tier B part\'s weaker ratings go in the ECO; else '
     'leave_out (LCSC numbers or designators) leaves it unfitted. Gives counts, every line not taking its '
     'primary part, the pin tables and the undecided lines. Changes nothing.',
     obj({'work_copy_id': S, 'boards': I, 'substitutes': array(MAP), 'leave_out': array(S)},
@@ -522,13 +523,30 @@ SEARCH_JLC = CapabilityDefinition('search_jlc',
     obj({'query': S, 'parts': array(MAP), 'count': I}, ('query', 'parts', 'count')),
     SideEffect.NONE, FAILURES)
 
+COMPARE_PARTS = CapabilityDefinition('compare_parts',
+    'How close each candidate is to the part it would replace (1 Dec 2026: the MCP2562 was fitted for the '
+    'MCP2561; pin 5 is SPLIT on one and VIO, a supply to drive, on the other). original: its part number '
+    '(or LIBRARY:NAME); candidates [{part, lcsc, same_function}], up to 12. From both parts\' kept facts '
+    '(part_facts: category, specs, pins with kind): every pin number on both, of the same kind and name, '
+    'unless same_function {pin: why} says two names do one job (VDD and VCC); each rating equal, better or '
+    'worse, a must-match rating (frequency, value) the same. Tier A: a drop-in, all equal or better. B: a '
+    'drop-in with weaker ratings, each listed. C: not a drop-in: never a build swap, only a schematic '
+    'change; say what differs and what it needs (hardware, firmware, nothing). Closest first: tier, fewest '
+    'worse, least off, a JLC basic or preferred part, most stock. Changes nothing.',
+    obj({'original': S, 'candidates': array(MAP)}, ('original', 'candidates')),
+    obj({'original': S, 'ranked': array(MAP), 'not_compared': array(MAP), 'next': S},
+        ('original', 'ranked', 'not_compared', 'next')),
+    SideEffect.NONE, FAILURES)
+
 ADD_ALTERNATIVE = CapabilityDefinition('add_alternative',
     'Keep a drop-in he approved for a build as one more alternative on a FireFli library part, in a '
     'copy_library work copy (work_copy_id): part LIBRARY:NAME, lcsc the drop-in\'s LCSC number (its part '
     'number and maker are read from JLC). Adds "Alt LCSC" (or "Alt 2 LCSC" ...) with its MPN and '
-    'Manufacturer; then save_library, and the next order takes it before searching.',
-    obj({'work_copy_id': S, 'part': S, 'lcsc': S}, ('work_copy_id', 'part', 'lcsc')),
-    obj({'part': S, 'lcsc': S, 'added': B, 'fields': S, 'mpn': S, 'manufacturer': S, 'work_copy_id': S,
+    'Manufacturer; then save_library, and the next order takes it before searching. Only a drop-in (tier A '
+    'or B in compare_parts, same_function as there): a tier C part is refused.',
+    obj({'work_copy_id': S, 'part': S, 'lcsc': S, 'same_function': MAP}, ('work_copy_id', 'part', 'lcsc')),
+    obj({'part': S, 'lcsc': S, 'added': B, 'fields': S, 'tier': S, 'worse': array(S), 'mpn': S,
+         'manufacturer': S, 'work_copy_id': S,
          'work_copy_revision': S, 'next': S}, ('part', 'lcsc', 'added', 'work_copy_id', 'next')),
     SideEffect.EFFECTFUL, FAILURES)
 
@@ -595,16 +613,26 @@ PART_FACTS = CapabilityDefinition('part_facts',
     '(the datasheet path); fits names the FireFli library symbol its pins land on when the part is not one (the M-SoM on its M.2 connector symbol). Later, read only the indexed page of a detail they lack, then add it. pins_held '
     'and pins_total say whether the pin table is complete. Saving needs no approval and merges. FireFli '
     'resistors, capacitors and inductors answer passive with their library fields: no datasheet or facts. '
-    'A part with many pins comes in pieces: call again with start set to next_start.',
-    obj({'part': S, 'source': S, 'aliases': array(S), 'description': S,
-         'pins': array(obj({'number': S, 'name': S, 'function': S, 'note': S, 'page': I},
+    'A part with many pins comes in pieces: call again with start set to next_start. For comparing '
+    'replacements (1 Dec 2026), each pin also takes kind (%s), and the part takes category (%s) and specs '
+    '[{name, value, unit, condition, page, better}]: a mosfet, diode, crystal, inductor, resistor, '
+    'capacitor or thermistor uses these names and units: %s; any other part names its own ratings, each '
+    'with better (higher, lower or match). A FireFli passive may keep its specs (kept under its MPN). Read '
+    'each part\'s datasheet on its own, never beside the part it may replace.' % (
+        'supply, ground, io_supply, input, output, bidirectional, open_drain, analog, rf, clock, enable, reference, no_connect, exposed_pad, mechanical, other',
+        'mosfet, diode, crystal, inductor, resistor, capacitor, thermistor, ic, connector, led, switch, antenna, other',
+        'mosfet: polarity, channels, vds (V), vgs_max (V), vth_max (V), rds_on (mOhm), id (A), qg (nC), height (mm); diode: vr (V), if (A), vf (V), ir (uA), height (mm); crystal: frequency (MHz), load_capacitance (pF), tolerance (ppm), stability (ppm), esr (Ohm); inductor: inductance (uH), tolerance (%), isat (A), irated (A), dcr (mOhm), height (mm); resistor: resistance (Ohm), tolerance (%), power (W), tcr (ppm); capacitor: capacitance (uF), dielectric, voltage (V), tolerance (%); thermistor: resistance (Ohm), b_value (K), tolerance (%)'),
+    obj({'part': S, 'source': S, 'aliases': array(S), 'description': S, 'category': S,
+         'specs': array(obj({'name': S, 'value': StructuredSchema(ValueKind.ANY), 'unit': S, 'condition': S,
+                             'page': I, 'better': S}, ('name', 'value', 'page'))),
+         'pins': array(obj({'number': S, 'name': S, 'kind': S, 'function': S, 'note': S, 'page': I},
                            ('number', 'name', 'page'))),
          'notes': array(obj({'topic': S, 'text': S, 'page': I}, ('text', 'page'))),
          'index': array(obj({'topic': S, 'page': I}, ('topic', 'page'))), 'fits': S, 'start': I}, ('part',)),
     obj({'part': S, 'found': B, 'aliases': array(S), 'description': S, 'sources': array(S), 'pins': MAP,
          'pin_count': I, 'next_start': I, 'notes': array(S), 'index': array(S), 'pins_held': I, 'pins_total': I,
          'complete': B, 'fits': S, 'passive': B, 'library_part': S, 'fields': MAP, 'updated': S, 'file': S, 'saved': MAP,
-         'hint': S},
+         'hint': S, 'category': S, 'specs': array(S)},
         ('part', 'found', 'pins', 'notes')),
     SideEffect.NONE, FAILURES)
 
@@ -771,6 +799,7 @@ class KiCadAction(str, Enum):
     SAVE_LIBRARY = 'save_library'
     SET_MODEL = 'set_model'
     CHECK_STOCK = 'check_stock'
+    COMPARE_PARTS = 'compare_parts'
     SEARCH_JLC = 'search_jlc'
     ADD_ALTERNATIVE = 'add_alternative'
 
@@ -805,6 +834,7 @@ CONTRACTS = {
     KiCadAction.SAVE_LIBRARY: SAVE_LIBRARY,
     KiCadAction.SET_MODEL: SET_MODEL,
     KiCadAction.CHECK_STOCK: CHECK_STOCK,
+    KiCadAction.COMPARE_PARTS: COMPARE_PARTS,
     KiCadAction.SEARCH_JLC: SEARCH_JLC,
     KiCadAction.ADD_ALTERNATIVE: ADD_ALTERNATIVE,
 }
@@ -816,7 +846,8 @@ FREE_ACTIONS = tuple(item.value for item in (
     KiCadAction.RENDER, KiCadAction.OPEN_IN_KICAD, KiCadAction.INSPECT_SCHEMATIC, KiCadAction.TAKE_EDITS,
     KiCadAction.SELECT, KiCadAction.FIND_PART, KiCadAction.ADD_PART, KiCadAction.SWAP_PART,
     KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.CHANGE_ORDER, KiCadAction.SAVE_LIBRARY,
-    KiCadAction.SET_MODEL, KiCadAction.CHECK_STOCK, KiCadAction.SEARCH_JLC, KiCadAction.ADD_ALTERNATIVE))
+    KiCadAction.SET_MODEL, KiCadAction.CHECK_STOCK, KiCadAction.SEARCH_JLC, KiCadAction.ADD_ALTERNATIVE,
+    KiCadAction.COMPARE_PARTS))
 # Free calls: every free action, and an export without drop-ins (1 Dec: an export needs no yes; a
 # drop-in on a build does). A routing approval does not exist (D-085) and is refused: as a read it
 # never takes his yes, which a later write_back needs.
@@ -904,6 +935,7 @@ def build_kicad_executors(provider, call_id_source):
                KiCadAction.SAVE_LIBRARY: provider.save_library,
                KiCadAction.SET_MODEL: provider.set_model,
                KiCadAction.CHECK_STOCK: provider.check_stock,
+               KiCadAction.COMPARE_PARTS: provider.compare_parts,
                KiCadAction.SEARCH_JLC: provider.search_jlc,
                KiCadAction.ADD_ALTERNATIVE: provider.add_alternative}
 

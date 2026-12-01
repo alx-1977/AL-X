@@ -1144,14 +1144,22 @@ class KiCadProvider:
         if not isinstance(start, int) or isinstance(start, bool) or start < 0:
             raise KiCadError('arguments_unusable', {'detail': 'start is the next_start a previous part_facts gave'})
         symbol = library_part(library, part)
-        saving = any(arguments.get(k) for k in ('pins', 'notes', 'aliases', 'description', 'index', 'fits'))
+        saving = any(arguments.get(k) for k in ('pins', 'notes', 'aliases', 'description', 'index', 'fits',
+                                                 'category', 'specs'))
         if passive(symbol):
             # 28 Nov replay: 18 calls fetched, read and noted datasheets of resistors and capacitors.
-            if saving:
+            # Its ratings may be kept (1 Dec): a replacement for it is compared against them.
+            ratings_only = not any(arguments.get(k) for k in ('pins', 'notes', 'aliases', 'description', 'index', 'fits'))
+            if saving and not ratings_only:
                 raise KiCadError('arguments_unusable', {'detail': PASSIVE_HINT % symbol['library'][8:-1].lower()})
-            return {'part': part, 'found': False, 'pins': {}, 'notes': [], 'passive': True,
-                    'library_part': '%s:%s' % (symbol['library'], symbol['symbol']), 'fields': symbol['fields'],
-                    'hint': PASSIVE_HINT % symbol['library'][8:-1].lower()}
+            if not saving:
+                held = find(library, symbol['fields'].get('MPN') or part)
+                return {'part': part, 'found': False, 'pins': {}, 'notes': [], 'passive': True,
+                        'library_part': '%s:%s' % (symbol['library'], symbol['symbol']), 'fields': symbol['fields'],
+                        'specs': view(*held)['specs'] if held else [],
+                        'hint': PASSIVE_HINT % symbol['library'][8:-1].lower()}
+            # A passive's ratings are kept under its part number, where a comparison looks for them.
+            part = symbol['fields'].get('MPN') or part
         if saving:
             source = str(arguments.get('source') or '').strip()
             if source:
@@ -1163,7 +1171,9 @@ class KiCadProvider:
                 path, data, counts = save(library, part, source=source, aliases=arguments.get('aliases') or (),
                                           description=arguments.get('description') or '',
                                           pins=arguments.get('pins') or (), notes=arguments.get('notes') or (),
-                                          index=arguments.get('index') or (), fits=arguments.get('fits') or '')
+                                          index=arguments.get('index') or (), fits=arguments.get('fits') or '',
+                                          category=arguments.get('category') or '',
+                                          specs=plain(arguments.get('specs') or ()))
             except FactsError as error:
                 raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
             return self._facts_hint(dict(view(path, data, total=pins_total(library, part, data)), found=True,
@@ -2799,8 +2809,8 @@ class KiCadProvider:
         """Each BOM line of this copy and the part JLC places on it, in his order (1 Dec 2026):
         primary, the library part's alternatives, his approved drop-ins, else left out or short."""
         from alx.providers.kicad_eco import parts_list
-        from alx.providers.kicad_facts import find, library_part, passive
-        from alx.providers.kicad_stock import StockError, alternatives, bom_rows, jlc_lookup, pin_table, place
+        from alx.providers.kicad_facts import library_part, passive
+        from alx.providers.kicad_stock import StockError, alternatives, bom_rows, jlc_lookup, place
         boards = arguments.get('boards')
         if not isinstance(boards, int) or isinstance(boards, bool) or boards < 1:
             raise KiCadError('arguments_unusable', {'detail': 'boards: how many boards this order builds (ask him '
@@ -2824,17 +2834,21 @@ class KiCadProvider:
         pins = {}
 
         def check(line, info):
+            # 1 Dec: the MCP2562 went in for the MCP2561, same pins by number, pin 5 another job.
             symbol, first = kinds.get(line['lcsc'], (None, {}))
-            if symbol is not None and passive(symbol):
-                return []
-            held = [find(library, name) for name in (first.get('mpn', ''), info['mpn'])]
-            if not all(found and found[1].get('pins') for found in held):
-                return ['pins not kept for %s: read both datasheets and keep each part\'s pins with part_facts' % (
-                    ' and '.join(name for name, found in zip((first.get('mpn') or '?', info['mpn']), held)
-                                 if not (found and found[1].get('pins'))))]
-            table, odd = pin_table(held[0][1]['pins'], held[1][1]['pins'])
-            pins[info['lcsc']] = table
-            return ['pin %s is on only one of the parts: not a drop-in' % ', '.join(odd)] if odd else []
+            given = substitutes.get(line['lcsc'], {})
+            try:
+                result = self._closeness(first.get('mpn', ''), str(given.get('part') or info['mpn']),
+                                         symbol is not None and passive(symbol), plain(given.get('same_function') or {}))
+            except KiCadError as error:
+                return [error.recovery.get('detail', str(error))]
+            pins[info['lcsc']] = [{'pin': r['pin'], 'original': r['original'], 'substitute': r['candidate'],
+                                   'same': r['same']} for r in result['pins']]
+            if result['tier'] == 'C':
+                return ['not a drop-in (a schematic change, never a build swap): %s'
+                        % '; '.join((result['pin_differences'] + result['must_match_differences'])[:6])]
+            line.setdefault('worse', result['worse'])
+            return []
         lookup = getattr(self, 'jlc_lookup', None) or jlc_lookup
         try:
             placed = place(lines, boards, lookup, substitutes, leave_out, check)
@@ -2858,6 +2872,65 @@ class KiCadProvider:
         return {'lines': placed, 'pins': pins, 'undecided': undecided, 'header': header,
                 'summary': {'lines': len(placed), 'counts': counts, 'changed': changed[:60],
                             'pins': pins, 'undecided': undecided}}
+
+    def _closeness(self, original, candidate, is_passive=False, same_function=None):
+        """How close a candidate is to the original part, from both parts' kept facts (1 Dec 2026)."""
+        from alx.providers.kicad_compare import CompareError, compare
+        from alx.providers.kicad_facts import find
+        library = self._firefli_library()
+        held = [find(library, name) if name else None for name in (original, candidate)]
+        missing = [name or '?' for name, found in zip((original, candidate), held) if found is None]
+        if missing:
+            raise KiCadError('arguments_unusable', {'detail': (
+                'no facts kept for %s: read each datasheet on its own and keep its category, specs and pins '
+                '(with each pin\'s kind) with part_facts' % ' and '.join(missing))})
+        try:
+            return compare(held[0][1], held[1][1], passive=is_passive, same_function=same_function or {})
+        except CompareError as error:
+            raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
+
+    def compare_parts(self, arguments):
+        """Candidates for replacing a part, closest first, each with its tier and every
+        difference (1 Dec 2026). Changes nothing."""
+        from alx.providers.kicad_compare import rank_key
+        from alx.providers.kicad_facts import library_part, passive
+        from alx.providers.kicad_stock import StockError, jlc_lookup
+        original = str(arguments.get('original') or '').strip()
+        candidates = plain(arguments.get('candidates') or [])
+        if not original or not candidates or not all(isinstance(c, dict) and str(c.get('part') or '').strip()
+                                                      for c in candidates):
+            raise KiCadError('arguments_unusable', {'detail': 'original (its part number) and candidates '
+                                                    '[{part, lcsc, same_function}]'})
+        symbol = library_part(self._firefli_library(), original)
+        is_passive = passive(symbol)
+        if symbol is not None and ':' in original:
+            original = symbol['fields'].get('MPN') or original
+        lookup = getattr(self, 'jlc_lookup', None) or jlc_lookup
+        ranked, refused = [], []
+        for item in candidates[:12]:
+            part = str(item['part']).strip()
+            try:
+                result = self._closeness(original, part, is_passive, item.get('same_function') or {})
+            except KiCadError as error:
+                refused.append({'part': part, 'why': (error.recovery or {}).get('detail', str(error))})
+                continue
+            listing = None
+            if str(item.get('lcsc') or '').strip():
+                try:
+                    listing = lookup(str(item['lcsc']).strip())
+                except StockError as error:
+                    listing = {'error': str(error)}
+            ranked.append(dict(result, part=part, jlc=listing or {}))
+        ranked.sort(key=lambda r: rank_key(r, r['jlc']))
+        for result in ranked:
+            result['meaning'] = {'A': 'drop-in: every pin the same, every rating equal or better',
+                                 'B': 'drop-in with weaker ratings (listed in worse): his yes',
+                                 'C': 'not a drop-in: say what differs and what change it needs (hardware, '
+                                      'firmware, none); only a schematic change, never a build swap'}[result['tier']]
+        return {'original': original, 'ranked': ranked, 'not_compared': refused,
+                'next': ('show him the closest of each: tier, every worse rating, every pin difference with the '
+                         'change it needs. An approved A or B goes in the library with add_alternative, or in a '
+                         'build\'s substitutes')}
 
     def check_stock(self, arguments):
         """JLC's live stock for every BOM line of a work copy, and the part each would take
@@ -2921,6 +2994,13 @@ class KiCadProvider:
                 raise KiCadError('unavailable', {'detail': str(error)}) from error
             if info is None:
                 raise KiCadError('arguments_unusable', {'detail': 'JLC does not list %s' % code})
+            # Only a drop-in is kept: an alternative is used for a build without asking (1 Dec 2026).
+            from alx.providers.kicad_facts import passive
+            result = self._closeness(symbol['fields'].get('MPN') or symbol['symbol'], info['mpn'], passive(symbol),
+                                     plain(arguments.get('same_function') or {}))
+            if result['tier'] == 'C':
+                raise KiCadError('arguments_unusable', {'detail': 'not a drop-in, so never an alternative: %s' % (
+                    '; '.join((result['pin_differences'] + result['must_match_differences'])[:6]))})
             prefix = next_alternative(symbol['fields'])
             path = project / 'symbols' / (symbol['library'] + '.kicad_sym')
             sym_file = path.read_text()
@@ -2949,7 +3029,8 @@ class KiCadProvider:
                 raise KiCadError('arguments_unusable', {'detail': 'the symbol does not read back: %s' % error})
             with self._change(root, meta):
                 path.write_text(changed)
-            return {'part': part, 'lcsc': code, 'added': True, 'fields': prefix,
+            return {'part': part, 'lcsc': code, 'added': True, 'fields': prefix, 'tier': result['tier'],
+                    'worse': result['worse'],
                     'mpn': info['mpn'], 'manufacturer': info['manufacturer'],
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
                     'next': 'save_library the copy'}
