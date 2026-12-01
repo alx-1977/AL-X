@@ -504,7 +504,7 @@ CHECK_STOCK = CapabilityDefinition('check_stock',
     'JLC\'s live assembly stock for every BOM line of a board work copy (work_copy_id) for boards boards, '
     'and the part each line would take in his order (1 Dec 2026): the primary part; else the alternative its '
     'FireFli library part lists; else a drop-in given in substitutes [{for: the primary LCSC number, lcsc, '
-    'reason}], checked for stock, the same JLC package and, for parts other than resistors, capacitors and '
+    'reason}], checked for stock (a JLC package named differently is a warning to show him) and, for parts other than resistors, capacitors and '
     'inductors, the same pin numbers from both parts\' kept facts (part_facts), giving a pin table; else '
     'leave_out (LCSC numbers or designators) leaves it unfitted. Gives counts, every line not taking its '
     'primary part, the pin tables and the undecided lines. Changes nothing.',

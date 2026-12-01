@@ -2847,7 +2847,8 @@ class KiCadProvider:
         for entry in placed:
             counts[entry['source']] = counts.get(entry['source'], 0) + 1
         changed = [{'refs': e['refs'], 'source': e['source'], 'original': e['original'], 'placed': e['placed'],
-                    'need': e['need'], 'tried': e['tried'], **({'problems': e['problems']} if e['problems'] else {})}
+                    'need': e['need'], 'tried': e['tried'], **({'problems': e['problems']} if e['problems'] else {}),
+                    **({'warnings': e['warnings']} if e.get('warnings') else {})}
                    for e in placed if e['source'] != 'primary']
         header = {'Project': Path(meta['source']).name, 'Board': meta['board'],
                   'Work copy revision': self._revision(root, meta)[:16],

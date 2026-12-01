@@ -53,11 +53,14 @@ class PlacementOrder(unittest.TestCase):
         self.assertNotIn("R4", bom)
         self.assertNotIn("R6", bom)
 
-    def test_a_drop_in_in_another_package_or_short_is_refused(self) -> None:
-        live = {"C1": listing("C1", 0), "C2": listing("C2", 9999, package="0603"), "C3": listing("C3", 3)}
-        wrong = place([line("C1")], 10, live.get, {"C1": {"for": "C1", "lcsc": "C2"}})[0]
-        self.assertEqual(wrong["source"], "short")
-        self.assertIn("package 0603", wrong["problems"][0])
+    def test_a_short_drop_in_is_refused_and_another_package_name_is_his_to_check(self) -> None:
+        # P0009's Q1 (1 Dec): JLC calls one 2x3 mm DFN DFN2030-6B-EP, DFN-6-EP(2x3) and DFN-6L(2x3).
+        live = {"C1": listing("C1", 0, package="DFN2030-6B-EP"), "C2": listing("C2", 9999, package="DFN-6L(2x3)"),
+                "C3": listing("C3", 3, package="DFN2030-6B-EP")}
+        named = place([line("C1")], 10, live.get, {"C1": {"for": "C1", "lcsc": "C2"}})[0]
+        self.assertEqual(named["source"], "drop-in")
+        self.assertIn("DFN-6L(2x3)", named["warnings"][0])
+        self.assertIn("check the land pattern", eco_markdown({"name": "x"}, [named], {}))
         few = place([line("C1")], 10, live.get, {"C1": {"for": "C1", "lcsc": "C3"}})[0]
         self.assertIn("JLC holds 3 of C3", few["problems"][0])
 

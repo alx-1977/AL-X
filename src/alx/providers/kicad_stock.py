@@ -182,7 +182,7 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
         original = dict(line.get('original') or {}, lcsc=line['lcsc'])
         entry = {'refs': line['refs'], 'value': line['value'], 'footprint': line['footprint'],
                  'quantity': line['quantity'], 'need': need, 'original': original, 'tried': [],
-                 'placed': None, 'source': 'short', 'problems': []}
+                 'placed': None, 'source': 'short', 'problems': [], 'warnings': []}
         out.append(entry)
         if not LCSC.fullmatch(line['lcsc']):
             entry['source'] = 'no LCSC'
@@ -217,8 +217,11 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
                 enough = needed(line['quantity'], boards, info.get('loss'))
                 if info['stock'] < enough:
                     problems.append('JLC holds %d of %s, %d needed' % (info['stock'], code, enough))
+                # JLC names one package differently per maker (DFN2030-6B-EP, DFN-6-EP(2x3) and DFN-6L(2x3)
+                # are the same 2x3 mm body: P0009's Q1, 1 Dec), so a differing name is his to check, not a refusal.
                 if first and info['package'] != first['package']:
-                    problems.append('package %s, the original is %s' % (info['package'] or '?', first['package'] or '?'))
+                    entry['warnings'] = ['JLC names its package %s, the original %s: check the land pattern' % (
+                        info['package'] or '?', first['package'] or '?')]
                 if substitute_check:
                     problems += substitute_check(line, info)
             if problems:
@@ -282,7 +285,8 @@ def eco_markdown(header: Mapping[str, str], placed: list[dict], pins: Mapping[st
             why, placed_text = 'primary short: library alternative', _part(entry['placed'])
         elif source == 'drop-in':
             why = 'primary and alternatives short: approved drop-in' + (
-                ' — %s' % entry['reason'] if entry.get('reason') else '')
+                ' — %s' % entry['reason'] if entry.get('reason') else '') + ''.join(
+                ' — %s' % warning for warning in entry.get('warnings', ()))
             placed_text = _part(entry['placed'])
         elif source == 'not fitted':
             why, placed_text = 'no stock at any step: left out of the BOM', '**NOT FITTED**'
