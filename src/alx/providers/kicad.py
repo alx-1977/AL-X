@@ -2675,7 +2675,8 @@ class KiCadProvider:
             assembly = None
             if arguments.get('assembly'):
                 # BOM and positions go beside the zip, not in it: JLC takes them separately.
-                assembly, assembly_files = self._assembly_files(root, meta, board, place_origin)
+                stem = Path(str(arguments.get('zip_name') or name_path.name)).stem
+                assembly, assembly_files = self._assembly_files(root, meta, board, place_origin, arguments, stem)
                 for name, data in assembly_files.items():
                     if unicodedata.normalize('NFC', name).casefold() in filename_keys or name in files:
                         raise KiCadError('rename_ambiguous')
@@ -2741,9 +2742,10 @@ class KiCadProvider:
                     'origin': 'drill/place origin' if place_origin else 'absolute',
                     **({'assembly': assembly} if assembly is not None else {})}
 
-    def _assembly_files(self, root, meta, board, place_origin):
+    def _assembly_files(self, root, meta, board, place_origin, arguments, stem):
         """JLC's BOM and positions, from KiCad's own exports of this copy (18 Nov), with each
-        part's JLC correction read from its library footprint."""
+        part's JLC correction read from its library footprint; each BOM line takes the part his
+        order gives it by JLC's live stock, and the build ECO goes beside them (1 Dec)."""
         from alx.providers.kicad_assembly import BOM_FIELDS, BOM_GROUP, BOM_LABELS, correction, jlc_bom, jlc_positions
         from alx.providers.kicad_index import select
         schematic = board.with_suffix('.kicad_sch')
@@ -2757,7 +2759,18 @@ class KiCadProvider:
         self._run('pcb', 'export', 'pos', '--format', 'csv', '--units', 'mm', '--side', 'both',
                   '--exclude-dnp', *(['--use-drill-file-origin'] if place_origin else []),
                   '--output', work / 'pos.csv', board)
-        bom, missing = jlc_bom((work / 'bom.csv').read_text(encoding='utf-8-sig'))
+        kicad_bom = (work / 'bom.csv').read_text(encoding='utf-8-sig')
+        _bom, missing = jlc_bom(kicad_bom)
+        stock = self._stock_plan(root, meta, kicad_bom, arguments)
+        if stock['undecided']:
+            raise KiCadError('arguments_unusable', {'detail': (
+                'JLC is short on %d BOM line(s) and no listed alternative has stock: %s. check_stock gives each '
+                'line; for each, find a drop-in (search_jlc, both parts\' pins kept with part_facts) and give it '
+                'in substitutes for his yes, or name the line in leave_out to leave it unfitted'
+                % (len(stock['undecided']), '; '.join(stock['undecided'][:20])))})
+        from alx.providers.kicad_stock import eco_csv, eco_markdown, placed_bom
+        bom = placed_bom(stock['lines'])
+        eco = eco_markdown(dict(stock['header'], name=stem), stock['lines'], stock['pins'])
         ids = {o['ref']: o['footprint'] for o in select(self._board_index(board, root / 'artifacts'), 'part') if o['ref']}
         fixes, unread = {}, set()
         for footprint in sorted(set(ids.values())):
@@ -2777,8 +2790,168 @@ class KiCadProvider:
                  'corrections_used': {fp: {'rotation': fix[0], 'offset': list(fix[1])} for fp, fix in fixes.items()},
                  'footprints_not_in_library': sorted(unread)[:30],
                  'in_bom_not_placed': sorted(bom_refs - placed)[:30],
-                 'placed_not_in_bom': sorted(placed - bom_refs)[:30]},
-                {'bom.csv': bom.encode(), 'positions.csv': positions.encode()})
+                 'placed_not_in_bom': sorted(placed - bom_refs)[:30],
+                 'eco': stock['summary']},
+                {'bom.csv': bom.encode(), 'positions.csv': positions.encode(),
+                 stem + '_ECO.md': eco.encode(), stem + '_ECO.csv': eco_csv(stock['lines']).encode()})
+
+    def _stock_plan(self, root, meta, kicad_bom, arguments):
+        """Each BOM line of this copy and the part JLC places on it, in his order (1 Dec 2026):
+        primary, the library part's alternatives, his approved drop-ins, else left out or short."""
+        from alx.providers.kicad_eco import parts_list
+        from alx.providers.kicad_facts import find, library_part, passive
+        from alx.providers.kicad_stock import StockError, alternatives, bom_rows, jlc_lookup, pin_table, place
+        boards = arguments.get('boards')
+        if not isinstance(boards, int) or isinstance(boards, bool) or boards < 1:
+            raise KiCadError('arguments_unusable', {'detail': 'boards: how many boards this order builds (ask him '
+                                                    'if he did not say); the stock check needs it'})
+        substitutes = {}
+        for item in plain(arguments.get('substitutes') or []):
+            if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ('for', 'lcsc')):
+                raise KiCadError('arguments_unusable', {'detail': 'substitutes: [{for: the primary LCSC number, '
+                                                        'lcsc: the drop-in\'s LCSC number, reason}]'})
+            substitutes[item['for'].strip()] = item
+        leave_out = [str(item) for item in plain(arguments.get('leave_out') or [])]
+        library = self._firefli_library()
+        parts = parts_list(root / 'project')
+        lines, kinds = [], {}
+        for row in bom_rows(kicad_bom):
+            first = parts.get(row['refs'][0], {}) if row['refs'] else {}
+            symbol = library_part(library, first['part']) if first.get('part') else None
+            kinds[row['lcsc']] = (symbol, first)
+            lines.append(dict(row, original={'mpn': first.get('mpn', ''), 'manufacturer': first.get('manufacturer', '')},
+                              alternatives=alternatives(symbol['fields']) if symbol else []))
+        pins = {}
+
+        def check(line, info):
+            symbol, first = kinds.get(line['lcsc'], (None, {}))
+            if symbol is not None and passive(symbol):
+                return []
+            held = [find(library, name) for name in (first.get('mpn', ''), info['mpn'])]
+            if not all(found and found[1].get('pins') for found in held):
+                return ['pins not kept for %s: read both datasheets and keep each part\'s pins with part_facts' % (
+                    ' and '.join(name for name, found in zip((first.get('mpn') or '?', info['mpn']), held)
+                                 if not (found and found[1].get('pins'))))]
+            table, odd = pin_table(held[0][1]['pins'], held[1][1]['pins'])
+            pins[info['lcsc']] = table
+            return ['pin %s is on only one of the parts: not a drop-in' % ', '.join(odd)] if odd else []
+        lookup = getattr(self, 'jlc_lookup', None) or jlc_lookup
+        try:
+            placed = place(lines, boards, lookup, substitutes, leave_out, check)
+        except StockError as error:
+            raise KiCadError('unavailable', {'detail': str(error)}) from error
+        undecided = ['%s (%s)%s' % (', '.join(e['refs'][:8]), e['original'].get('lcsc'),
+                                    ': ' + '; '.join(e['problems']) if e['problems'] else '')
+                     for e in placed if e['source'] == 'short']
+        counts = {}
+        for entry in placed:
+            counts[entry['source']] = counts.get(entry['source'], 0) + 1
+        changed = [{'refs': e['refs'], 'source': e['source'], 'original': e['original'], 'placed': e['placed'],
+                    'need': e['need'], 'tried': e['tried'], **({'problems': e['problems']} if e['problems'] else {})}
+                   for e in placed if e['source'] != 'primary']
+        header = {'Project': Path(meta['source']).name, 'Board': meta['board'],
+                  'Work copy revision': self._revision(root, meta)[:16],
+                  'Stock checked': time.strftime('%Y-%m-%d %H:%M %Z'), 'Boards': str(boards)}
+        if any(e['source'] == 'drop-in' for e in placed):
+            header['Drop-ins'] = 'approved by Friedl with this export (his yes to the exact call)'
+        return {'lines': placed, 'pins': pins, 'undecided': undecided, 'header': header,
+                'summary': {'lines': len(placed), 'counts': counts, 'changed': changed[:60],
+                            'pins': pins, 'undecided': undecided}}
+
+    def check_stock(self, arguments):
+        """JLC's live stock for every BOM line of a work copy, and the part each would take
+        (1 Dec 2026). Changes nothing; run it before an assembly export."""
+        with self._locked(arguments['work_copy_id']):
+            root, meta = self._load(arguments['work_copy_id'])
+            if meta.get('library'):
+                raise KiCadError('arguments_unusable', {'detail': 'check_stock needs a board work copy'})
+            schematic = (root / 'project' / meta['board']).with_suffix('.kicad_sch')
+            if not schematic.is_file():
+                raise KiCadError('unsupported_project', {'detail': 'no schematic for a BOM'})
+            from alx.providers.kicad_assembly import BOM_FIELDS, BOM_GROUP, BOM_LABELS
+            work = root / 'artifacts' / ('stock-' + uuid.uuid4().hex)
+            work.mkdir(parents=True)
+            self._run('sch', 'export', 'bom', '--fields', BOM_FIELDS, '--labels', BOM_LABELS,
+                      '--group-by', BOM_GROUP, '--ref-range-delimiter', '', '--exclude-dnp',
+                      '--output', work / 'bom.csv', schematic)
+            stock = self._stock_plan(root, meta, (work / 'bom.csv').read_text(encoding='utf-8-sig'), arguments)
+        return dict(stock['summary'], work_copy_id=arguments['work_copy_id'], next=(
+            'every line decided: export with assembly, boards and the same substitutes and leave_out'
+            if not stock['undecided'] else
+            'for each undecided line search_jlc for a drop-in (same package, every pin the same function; keep '
+            'both parts\' pins with part_facts), then check_stock again with substitutes; show him the drop-ins '
+            'with their pin tables, all together, before the export that needs his yes. A line with no drop-in '
+            'goes in leave_out and the ECO shows it NOT FITTED'))
+
+    def search_jlc(self, arguments):
+        """JLC's live parts search (1 Dec 2026): stock, package, attrition, description."""
+        from alx.providers.kicad_stock import StockError, jlc_search
+        keyword = str(arguments.get('query') or '').strip()
+        if not keyword:
+            raise KiCadError('arguments_unusable', {'detail': 'query: a part number, or value and package'})
+        try:
+            found = (getattr(self, 'jlc_searcher', None) or jlc_search)(keyword)
+        except StockError as error:
+            raise KiCadError('unavailable', {'detail': str(error)}) from error
+        return {'query': keyword, 'parts': found, 'count': len(found)}
+
+    def add_alternative(self, arguments):
+        """An approved drop-in kept on a FireFli part as one more alternative, in a copy_library
+        work copy (1 Dec 2026), so the next order takes it from the library."""
+        from alx.providers.kicad_facts import library_part
+        from alx.providers.kicad_stock import LCSC, StockError, jlc_lookup, next_alternative
+        with self._locked(arguments['work_copy_id']):
+            root, meta = self._load(arguments['work_copy_id'])
+            if not meta.get('library'):
+                raise KiCadError('arguments_unusable', {'detail': 'add_alternative needs a copy_library work copy'})
+            part, code = str(arguments.get('part') or '').strip(), str(arguments.get('lcsc') or '').strip()
+            if not re.fullmatch(r'[^/\\:]+:[^/\\:]+', part) or not LCSC.fullmatch(code):
+                raise KiCadError('arguments_unusable', {'detail': 'part LIBRARY:NAME and lcsc (C…)'})
+            project = root / 'project'
+            symbol = library_part(project, part)
+            if symbol is None:
+                raise KiCadError('arguments_unusable', {'detail': 'no %s in this library copy' % part})
+            if code == symbol['fields'].get('LCSC') or code in symbol['fields'].values():
+                return {'part': part, 'lcsc': code, 'added': False, 'work_copy_id': arguments['work_copy_id'],
+                        'work_copy_revision': self._revision(root, meta), 'next': 'already listed on the part'}
+            try:
+                info = (getattr(self, 'jlc_lookup', None) or jlc_lookup)(code)
+            except StockError as error:
+                raise KiCadError('unavailable', {'detail': str(error)}) from error
+            if info is None:
+                raise KiCadError('arguments_unusable', {'detail': 'JLC does not list %s' % code})
+            prefix = next_alternative(symbol['fields'])
+            path = project / 'symbols' / (symbol['library'] + '.kicad_sym')
+            sym_file = path.read_text()
+            start = re.search(r'\n\t\(symbol "%s"' % re.escape(symbol['symbol']), sym_file)
+            if start is None:
+                raise KiCadError('arguments_unusable', {'detail': 'no %s in %s' % (symbol['symbol'], path.name)})
+            # Its own fields only: up to its first unit, or the next part when it has none.
+            ends = [i for i in (sym_file.find('\n\t\t(symbol "', start.end()), sym_file.find('\n\t(symbol "', start.end()))
+                    if i != -1]
+            last = sym_file.rfind('\n\t\t(property "', start.end(), min(ends) if ends else len(sym_file))
+            if last == -1:
+                raise KiCadError('arguments_unusable', {'detail': '%s has no fields to add beside' % part})
+            close = sym_file.find('\n\t\t)', last) + len('\n\t\t)')
+
+            def field(name, value):
+                quoted = str(value).replace('\\', '\\\\').replace('"', '\\"')
+                return ('\n\t\t(property "%s" "%s"\n\t\t\t(at 0 0 0)\n\t\t\t(show_name no)\n\t\t\t'
+                        '(do_not_autoplace no)\n\t\t\t(hide yes)\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t'
+                        '(size 1.27 1.27)\n\t\t\t\t)\n\t\t\t)\n\t\t)') % (name, quoted)
+            added = (field(prefix + ' MPN', info['mpn']) + field(prefix + ' Manufacturer', info['manufacturer'])
+                     + field(prefix + ' LCSC', code))
+            changed = sym_file[:close] + added + sym_file[close:]
+            try:
+                sexpr(changed)
+            except Exception as error:  # noqa: BLE001 - a library KiCad could not read is never written
+                raise KiCadError('arguments_unusable', {'detail': 'the symbol does not read back: %s' % error})
+            with self._change(root, meta):
+                path.write_text(changed)
+            return {'part': part, 'lcsc': code, 'added': True, 'fields': prefix,
+                    'mpn': info['mpn'], 'manufacturer': info['manufacturer'],
+                    'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
+                    'next': 'save_library the copy'}
 
     def _run(self, *args):
         subcommand = ' '.join(args[:3]) if args[:2] == ('pcb', 'export') else ' '.join(args[:2])

@@ -681,7 +681,7 @@ class OneWayToChangeACopyTests(unittest.TestCase):
         users = {method.name for method in provider.body if isinstance(method, ast.FunctionDef)
                  and "self._change(" in ast.get_source_segment(source, method)}
         self.assertEqual(users, {"edit", "make_hierarchical", "take_edits", "_revert", "add_part", "add_passive",
-                                 "set_model"})
+                                 "set_model", "add_alternative"})
 
 if __name__ == "__main__":
     unittest.main()

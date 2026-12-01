@@ -3168,3 +3168,16 @@ This grants no authority a single goal update lacks: completion still requires s
 - **Exports need no yes** (Friedl, 2026-12-01: "exporting to a new folder does not require a yes"). An export plots her copy into a new folder of the project's production files; it refuses a folder that exists and never overwrites or deletes, so it changes none of his files. This amends D-074's approval of the exact export call.
 - **Continuation.** A job does not park between her replies, so her next step is not refused for an inactive goal.
 - **Boundary.** His files are still written only on his yes (D-060 exception 5): once per job, to a change order he has seen, instead of once per write. Email, Xero and work outside KiCad keep D-080. No new Law exception; `governance/EXCEPTIONS.md` remains empty.
+
+## D-086 — Every PCBA build: parts by stock in his order, and a build ECO (amends D-085)
+
+- **Date:** 2026-12-01
+- **Decision owner:** Friedl
+- **Status: APPROVED by Friedl, 2026-12-01** ("yes please", to `docs/proposals/BUILD_ECO.md`). On an earlier build the fab house fitted a wrong replacement without anyone knowing, and the CANbus took days to troubleshoot; P0009 had about ten parts out of stock. His words: "In order to have traceability and control, I would not want the schematic to be changed, but I would like a comprehensive ECO to be generated to accompany each build."
+- **His order, per BOM line.** (1) The primary part. (2) If JLC holds too few, the alternative listed on its FireFli library part ("Alt LCSC", "Alt 2 LCSC" …). (3) If that is short too, a drop-in: the same JLC package and, for anything other than a resistor, capacitor or inductor, the same pin numbers from both parts' kept datasheet facts, shown to him with its pin table. A line short at every step is left out only when she names it, and the ECO shows it NOT FITTED.
+- **Enough stock** is JLC's live assembly stock (its parts search, not LCSC's shop) covering the boards ordered times the parts per board, plus JLC's attrition for that part (5%, at least 5, when JLC lists none).
+- **The schematic and board never change for a build.** Only that order's BOM does. A permanent part change goes through the schematic stop (D-085).
+- **The build ECO.** Every assembly export writes `<name>_ECO.md` and `<name>_ECO.csv` beside the BOM: every line's original part and the part placed, why, and the stock when checked; changed lines first; project, board, work-copy revision, time of the stock check, boards, and his yes for drop-ins.
+- **Approval.** An export with drop-ins needs his yes to the exact call; one without needs none (D-085). Checking stock, searching JLC and keeping an approved drop-in as a library alternative are free; the library is in git (D-085).
+- **JLC substitutes nothing on its own** (Friedl, 2026-12-01: "it is a manual process"), so what the ECO lists is what is placed.
+- **Boundary.** No new Law exception; `governance/EXCEPTIONS.md` remains empty.

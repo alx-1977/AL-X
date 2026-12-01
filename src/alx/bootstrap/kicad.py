@@ -9,7 +9,7 @@ from alx.providers.coding_process import (build_swift_program, capture_screen, r
                                          start_kicad_viewer)
 from alx.providers.kicad import KiCadProvider
 from alx.safety import AuthorityPolicy
-from alx.tools.kicad import DEFINITIONS, FREE_ACTIONS, KICAD, build_kicad_executors
+from alx.tools.kicad import DEFINITIONS, FREE_WHEN, KICAD, build_kicad_executors
 
 
 @dataclass(frozen=True)
@@ -72,9 +72,9 @@ def build_kicad_runtime(call_id_source, environment, storage_root, runner=None):
         return api_client(), nexar, digikey, HttpWebFetchProvider()
     provider.datasheet_sources = datasheet_sources if (nexar or digikey) else None
     permission = 'design.kicad'
-    # D-074: one capability. export and write_back change his project and need
-    # his approval of the exact call; every other action is free.
+    # D-074: one capability. write_back and an export with drop-ins need his approval of
+    # the exact call; every other action is free (D-085, 1 Dec).
     return KiCadRuntime(DEFINITIONS, {
         KICAD: AuthorityPolicy(frozenset({permission}), approval_required=True,
-                               approval_exempt_when=tuple((('action', name),) for name in FREE_ACTIONS)),
+                               approval_exempt_when=FREE_WHEN),
     }, build_kicad_executors(provider, call_id_source), frozenset({permission}), provider)

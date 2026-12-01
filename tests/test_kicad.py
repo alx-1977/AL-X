@@ -2225,7 +2225,8 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
         runtime = build_kicad_runtime(lambda: 'export', self.environment, self.storage, runner)
         checked = self.check()
         args = {'work_copy_id': checked['work_copy_id'], 'work_copy_revision': checked['work_copy_revision'], 'output_dir': 'production/jlc', 'zip_name': 'gerbers.zip',
-                'assembly': True, 'work_copy_revision': checked['work_copy_revision']}
+                'assembly': True, 'work_copy_revision': checked['work_copy_revision'], 'boards': 2}
+        runtime.provider.jlc_lookup = lambda code: None
         result = kicad_call(runtime.executors, 'export_kicad_manufacturing', args)
         self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
         drill = next(c for c in calls if c[3] == 'drill')
@@ -2237,6 +2238,9 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
         dest = self.project / 'manufacturing/kicad-outputs/production/jlc'
         self.assertIn('U1,1.0000,2.0000,Top,90', (dest / 'positions.csv').read_text())
         self.assertEqual((dest / 'bom.csv').read_text().splitlines()[1], '10k,U1,Small,')
+        # 1 Dec: every build carries its ECO; a line without an LCSC number is not fitted by JLC.
+        self.assertIn('| **⚠** U1 |', (dest / 'gerbers_ECO.md').read_text())
+        self.assertIn('no LCSC', (dest / 'gerbers_ECO.csv').read_text())
         with zipfile.ZipFile(dest / 'gerbers.zip') as bundle:
             self.assertEqual(set(bundle.namelist()), {'test-F_Cu.gbr', 'test.drl'})
         stale = kicad_call(runtime.executors, 'export_kicad_manufacturing',

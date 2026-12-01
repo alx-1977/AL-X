@@ -247,7 +247,14 @@ _ACTION_DEFINITIONS = (
         'and positions.csv (Designator, Mid X, Mid Y, Layer, Rotation) beside the zip, from KiCad\'s own '
         'exports, each part turned and shifted by its library footprint\'s JLC Rotation Offset and JLC '
         'Position Offset; the result lists lines without an LCSC number, corrected parts and bottom-side '
-        'parts (check those in JLC\'s preview), and each correction used. work_copy_revision (required): the revision '
+        'parts (check those in JLC\'s preview), and each correction used. With assembly, boards (how many '
+        'boards the order builds) is required: each BOM line takes, by JLC\'s live stock, the primary part, else '
+        'the alternative its FireFli library part lists, else a drop-in in substitutes [{for: primary LCSC, '
+        'lcsc, reason}]; leave_out (LCSC numbers or designators) leaves a line unfitted. A line short at every '
+        'step is refused: run check_stock first. The schematic never changes for a build; the BOM does, and '
+        '<zip stem>_ECO.md and _ECO.csv list every line\'s original part and the part placed. An export with '
+        'substitutes needs his yes to the exact call; show him the drop-ins with their pin tables first. '
+        'work_copy_revision (required): the revision '
         'the files must be of. '
         'output_dir is relative to manufacturing/kicad-outputs under the nearest ancestor of the '
         'original KiCad project directory (including that directory) whose parent is named Projects '
@@ -260,7 +267,8 @@ _ACTION_DEFINITIONS = (
         'compare_with is a previous zip/folder under home; comparison '
         'by final filename ignores Gerber comments and creation/generator metadata.',
         obj({'work_copy_id': S, 'output_dir': S, 'renames': MAP, 'zip_name': S, 'compare_with': S,
-             'separate_drills': B, 'assembly': B, 'work_copy_revision': S},
+             'separate_drills': B, 'assembly': B, 'work_copy_revision': S, 'boards': I,
+             'substitutes': array(MAP), 'leave_out': array(S)},
             ('work_copy_id', 'output_dir', 'work_copy_revision')),
         obj({'files_written': array(S), 'comparison': COMPARISON, 'staging_path': S, 'origin': S,
              'assembly': MAP}, ('files_written', 'comparison', 'staging_path', 'origin')),
@@ -490,6 +498,38 @@ SET_MODEL = CapabilityDefinition('set_model',
         ('work_copy_id', 'footprint', 'files', 'body')),
     obj({'footprint': S, 'model': MAP, 'work_copy_id': S, 'work_copy_revision': S, 'next': S},
         ('footprint', 'model', 'work_copy_id', 'work_copy_revision', 'next')),
+    SideEffect.EFFECTFUL, FAILURES)
+
+CHECK_STOCK = CapabilityDefinition('check_stock',
+    'JLC\'s live assembly stock for every BOM line of a board work copy (work_copy_id) for boards boards, '
+    'and the part each line would take in his order (1 Dec 2026): the primary part; else the alternative its '
+    'FireFli library part lists; else a drop-in given in substitutes [{for: the primary LCSC number, lcsc, '
+    'reason}], checked for stock, the same JLC package and, for parts other than resistors, capacitors and '
+    'inductors, the same pin numbers from both parts\' kept facts (part_facts), giving a pin table; else '
+    'leave_out (LCSC numbers or designators) leaves it unfitted. Gives counts, every line not taking its '
+    'primary part, the pin tables and the undecided lines. Changes nothing.',
+    obj({'work_copy_id': S, 'boards': I, 'substitutes': array(MAP), 'leave_out': array(S)},
+        ('work_copy_id', 'boards')),
+    obj({'lines': I, 'counts': MAP, 'changed': array(MAP), 'pins': MAP, 'undecided': array(S),
+         'work_copy_id': S, 'next': S}, ('lines', 'counts', 'changed', 'undecided', 'next')),
+    SideEffect.NONE, FAILURES)
+
+SEARCH_JLC = CapabilityDefinition('search_jlc',
+    'JLC\'s live parts search for query (a part number, or value and package such as "10k 0402 1%"): up to '
+    '20 listings, most stock first, each with LCSC number, part number, maker, JLC stock, package, JLC '
+    'library type, attrition and description. For a drop-in when check_stock finds a line short.',
+    obj({'query': S}, ('query',)),
+    obj({'query': S, 'parts': array(MAP), 'count': I}, ('query', 'parts', 'count')),
+    SideEffect.NONE, FAILURES)
+
+ADD_ALTERNATIVE = CapabilityDefinition('add_alternative',
+    'Keep a drop-in he approved for a build as one more alternative on a FireFli library part, in a '
+    'copy_library work copy (work_copy_id): part LIBRARY:NAME, lcsc the drop-in\'s LCSC number (its part '
+    'number and maker are read from JLC). Adds "Alt LCSC" (or "Alt 2 LCSC" ...) with its MPN and '
+    'Manufacturer; then save_library, and the next order takes it before searching.',
+    obj({'work_copy_id': S, 'part': S, 'lcsc': S}, ('work_copy_id', 'part', 'lcsc')),
+    obj({'part': S, 'lcsc': S, 'added': B, 'fields': S, 'mpn': S, 'manufacturer': S, 'work_copy_id': S,
+         'work_copy_revision': S, 'next': S}, ('part', 'lcsc', 'added', 'work_copy_id', 'next')),
     SideEffect.EFFECTFUL, FAILURES)
 
 SELECT = CapabilityDefinition('select',
@@ -730,6 +770,9 @@ class KiCadAction(str, Enum):
     CHANGE_ORDER = 'change_order'
     SAVE_LIBRARY = 'save_library'
     SET_MODEL = 'set_model'
+    CHECK_STOCK = 'check_stock'
+    SEARCH_JLC = 'search_jlc'
+    ADD_ALTERNATIVE = 'add_alternative'
 
 
 # Each action keeps its own contract; the capability is one (D-074).
@@ -761,6 +804,9 @@ CONTRACTS = {
     KiCadAction.CHANGE_ORDER: CHANGE_ORDER,
     KiCadAction.SAVE_LIBRARY: SAVE_LIBRARY,
     KiCadAction.SET_MODEL: SET_MODEL,
+    KiCadAction.CHECK_STOCK: CHECK_STOCK,
+    KiCadAction.SEARCH_JLC: SEARCH_JLC,
+    KiCadAction.ADD_ALTERNATIVE: ADD_ALTERNATIVE,
 }
 # What changes nothing of Friedl's: reads, and edits of her own work copies.
 FREE_ACTIONS = tuple(item.value for item in (
@@ -770,7 +816,12 @@ FREE_ACTIONS = tuple(item.value for item in (
     KiCadAction.RENDER, KiCadAction.OPEN_IN_KICAD, KiCadAction.INSPECT_SCHEMATIC, KiCadAction.TAKE_EDITS,
     KiCadAction.SELECT, KiCadAction.FIND_PART, KiCadAction.ADD_PART, KiCadAction.SWAP_PART,
     KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.CHANGE_ORDER, KiCadAction.SAVE_LIBRARY,
-    KiCadAction.SET_MODEL, KiCadAction.EXPORT))
+    KiCadAction.SET_MODEL, KiCadAction.CHECK_STOCK, KiCadAction.SEARCH_JLC, KiCadAction.ADD_ALTERNATIVE))
+# Free calls: every free action, and an export without drop-ins (1 Dec: an export needs no yes; a
+# drop-in on a build does). A routing approval does not exist (D-085) and is refused: as a read it
+# never takes his yes, which a later write_back needs.
+FREE_WHEN = (tuple((('action', name),) for name in FREE_ACTIONS)
+             + ((('action', 'export'), ('substitutes', None)),))
 KICAD = 'kicad'
 FAILURES += ('board_unavailable', 'section_failed', 'section_too_large', 'document_unavailable',
              'page_failed')
@@ -794,7 +845,7 @@ DEFINITION = CapabilityDefinition(KICAD,
     'an approved copy to his project. action names which; its fields are listed per action '
     'below. A board job stops for his yes on the schematic, then on the placement, then on one '
     'change_order that writes it all back (D-085). '
-    'write_back, approve_step and confirm_layout_readings need his '
+    'write_back, approve_step, confirm_layout_readings and an export with substitutes need his '
     'approval of the exact call; every other action is free, save_library and export included '
     '(an export goes into a new folder and never overwrites). Each action below lists its fields and the ones it requires. ' + ' '.join(
         f'[{name.value}] fields: {", ".join(definition.input_schema.properties) or "none"}; '
@@ -806,8 +857,7 @@ DEFINITION = CapabilityDefinition(KICAD,
     trace_fields=('action',),
     # A routing approval does not exist (D-085) and is refused: as a read it never takes his yes,
     # which a later write_back needs (1 Dec: "approve the routing" spent it and write_back was refused).
-    read_only_when=tuple((('action', name),) for name in FREE_ACTIONS)
-    + ((('action', KiCadAction.APPROVE_STEP.value), ('step', 'routing')),),
+    read_only_when=FREE_WHEN + ((('action', KiCadAction.APPROVE_STEP.value), ('step', 'routing')),),
 )
 DEFINITIONS = (DEFINITION,)
 
@@ -852,7 +902,10 @@ def build_kicad_executors(provider, call_id_source):
                KiCadAction.PART_FACTS: provider.part_facts,
                KiCadAction.CHANGE_ORDER: provider.change_order,
                KiCadAction.SAVE_LIBRARY: provider.save_library,
-               KiCadAction.SET_MODEL: provider.set_model}
+               KiCadAction.SET_MODEL: provider.set_model,
+               KiCadAction.CHECK_STOCK: provider.check_stock,
+               KiCadAction.SEARCH_JLC: provider.search_jlc,
+               KiCadAction.ADD_ALTERNATIVE: provider.add_alternative}
 
     def invoke(arguments):
         code = 'arguments_unusable'
