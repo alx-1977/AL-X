@@ -3194,52 +3194,49 @@ class KiCadProvider:
         return package_files(source)
 
     def _part_model(self, stem, name, spec, footprint_text, package, model_file, placement):
-        """The part's 3D body: the download's STEP when its size is the datasheet's, else one
-        generated from the datasheet's package size and height. Placed on the footprint."""
-        from alx.providers.kicad_models import body_boxes, box_step, model_placement, step_extent, with_model
+        """The part's 3D body: the maker's STEP from the download, its size the datasheet's, placed
+        on the footprint. No STEP, no part: a box drawn from the datasheet is not a model (Friedl,
+        1 Dec 2026), and a part that goes on a board with one comes back later for the real one."""
+        from alx.providers.kicad_models import model_placement, plain_boxes, step_extent, with_model
         path = '${FIREFLI_KICAD_LIB}/3dmodels/%s.3dshapes/%s.step' % (stem, name)
         steps = (package or {}).get('model', {})
-        if model_file or steps:
-            chosen = Path(str(model_file)).name if model_file else (next(iter(steps)) if len(steps) == 1 else None)
-            if chosen not in steps:
-                raise KiCadError('arguments_unusable', {'detail': 'model_file is one of: %s' % ', '.join(steps)})
-            step = steps[chosen]
-            extent = step_extent(step)
-            if extent is None:
-                raise KiCadError('arguments_unusable', {'detail': '%s is not a STEP model in mm' % chosen})
-            if placement:
-                offset = tuple(float(v) for v in placement.get('offset', (0, 0, 0)))
-                rotate = tuple(float(v) for v in placement.get('rotate', (0, 0, 0)))
-            else:
-                found = next((model_placement(t.decode('utf-8', 'replace'))
-                              for t in (package or {}).get('footprint', {}).values()), None)
-                offset, rotate = found or ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-            size = _placed_extent(extent, offset, rotate)
-            width, depth = (float(v) for v in spec['body'])
-            fits = (abs((size[1][0] - size[0][0]) - width) <= max(0.3, width * 0.1)
-                    and abs((size[1][1] - size[0][1]) - depth) <= max(0.3, depth * 0.1)
-                    and -0.3 <= size[0][2] <= 0.3)
-            if not fits:
-                raise KiCadError('arguments_unusable', {'detail': (
-                    '%s placed with offset %s and rotate %s spans x %.2f..%.2f, y %.2f..%.2f, z %.2f..%.2f mm; the '
-                    'datasheet body is %.2f x %.2f mm on the board: give model_placement {offset, rotate} that puts '
-                    'it there, or leave the STEP out and give footprint height for a generated body'
-                    % ((chosen, list(offset), list(rotate)) + tuple(v for pair in zip(*size) for v in pair)
-                       + (width, depth)))})
-            return {'footprint': with_model(footprint_text, path, offset, rotate), 'step': step,
-                    'source': chosen, 'size_mm': [round(size[1][i] - size[0][i], 3) for i in range(3)]}
-        if 'height' not in spec:
-            raise KiCadError('arguments_unusable', {'detail': 'no STEP in the download: give footprint height (the '
-                                                    'package height from the datasheet) for a generated body'})
-        try:
-            pads = [(float(x), float(y), float(w), float(h)) for x, y, w, h in re.findall(
-                r'\(pad "[^"]*" smd \w+\n\t\t\(at ([-\d.]+) ([-\d.]+)\)\n\t\t\(size ([\d.]+) ([\d.]+)\)', footprint_text)]
-            boxes = body_boxes({'body': spec['body'], 'height': float(spec['height'])},
-                               [(x - w / 2, y - h / 2, x + w / 2, y + h / 2) for x, y, w, h in pads])
-        except (TypeError, ValueError) as error:
-            raise KiCadError('arguments_unusable', {'detail': 'footprint height is a number in mm'}) from error
-        return {'footprint': with_model(footprint_text, path), 'step': box_step(name, boxes), 'source': 'generated',
-                'size_mm': [float(spec['body'][0]), float(spec['body'][1]), float(spec['height'])]}
+        if not (model_file or steps):
+            raise KiCadError('arguments_unusable', {'detail': (
+                'no STEP model in the download: get the maker\'s STEP (the maker\'s product page, or SamacSys or '
+                'Ultra Librarian) into Parts-Inbox and give it in files; a box drawn from the datasheet size is '
+                'not a 3D model')})
+        chosen = Path(str(model_file)).name if model_file else (next(iter(steps)) if len(steps) == 1 else None)
+        if chosen not in steps:
+            raise KiCadError('arguments_unusable', {'detail': 'model_file is one of: %s' % ', '.join(steps)})
+        step = steps[chosen]
+        if plain_boxes(step):
+            raise KiCadError('arguments_unusable', {'detail': (
+                '%s is only plain boxes, not the maker\'s model: get the maker\'s STEP into Parts-Inbox'
+                % chosen)})
+        extent = step_extent(step)
+        if extent is None:
+            raise KiCadError('arguments_unusable', {'detail': '%s is not a STEP model in mm' % chosen})
+        if placement:
+            offset = tuple(float(v) for v in placement.get('offset', (0, 0, 0)))
+            rotate = tuple(float(v) for v in placement.get('rotate', (0, 0, 0)))
+        else:
+            found = next((model_placement(t.decode('utf-8', 'replace'))
+                          for t in (package or {}).get('footprint', {}).values()), None)
+            offset, rotate = found or ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        size = _placed_extent(extent, offset, rotate)
+        width, depth = (float(v) for v in spec['body'])
+        fits = (abs((size[1][0] - size[0][0]) - width) <= max(0.3, width * 0.1)
+                and abs((size[1][1] - size[0][1]) - depth) <= max(0.3, depth * 0.1)
+                and -0.3 <= size[0][2] <= 0.3)
+        if not fits:
+            raise KiCadError('arguments_unusable', {'detail': (
+                '%s placed with offset %s and rotate %s spans x %.2f..%.2f, y %.2f..%.2f, z %.2f..%.2f mm; the '
+                'datasheet body is %.2f x %.2f mm on the board: give model_placement {offset, rotate} that puts '
+                'it there'
+                % ((chosen, list(offset), list(rotate)) + tuple(v for pair in zip(*size) for v in pair)
+                   + (width, depth)))})
+        return {'footprint': with_model(footprint_text, path, offset, rotate), 'step': step,
+                'source': chosen, 'size_mm': [round(size[1][i] - size[0][i], 3) for i in range(3)]}
 
     def _part_spice(self, root, project, name, spec, package):
         """The maker's SPICE model in the library, named by the symbol (KiCad's Sim fields), after
@@ -4243,6 +4240,8 @@ class KiCadProvider:
             try:
                 symbol = self._library_parts([name], project, 'symbols')[name]
             except KiCadError:
+                # Never passed over unchecked: a FireFli part the library does not hold is not complete.
+                gaps[name] = ['not in the FireFli library (add_part, then save_library)']
                 continue
             if sexpr(symbol).named('power'):
                 continue

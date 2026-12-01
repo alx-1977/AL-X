@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from alx.providers.kicad_eco import completeness, part_changes, parts_list  # noqa: E402
+from support import maker_step  # noqa: E402
 
 SHEET = """(kicad_sch
 \t(symbol
@@ -91,12 +92,37 @@ class Completeness(unittest.TestCase):
             no_footprint = completeness(dict(FIELDS, Footprint=""), None, folder, catalogue)
             self.assertIn("footprint", no_footprint["missing"])
 
+    def test_a_box_model_is_not_complete(self) -> None:
+        # 1 Dec 2026: the back-hinge FPC went on the board with a box drawn to its datasheet size.
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "3dmodels").mkdir()
+            (folder / "3dmodels" / "DFN-6.step").write_bytes(maker_step(2.0, 2.0, 0.75, curved=False))
+            found = completeness(FIELDS, WITH_MODEL, folder, self.catalogue(folder, 3))
+            self.assertEqual(found["missing"], ["3D model (DFN-6.step is only plain boxes, not the maker's model)"])
+            (folder / "3dmodels" / "DFN-6.step").write_bytes(maker_step(2.0, 2.0, 0.75))
+            (folder / "x").mkdir()
+            self.assertTrue(completeness(FIELDS, WITH_MODEL, folder, self.catalogue(folder / "x", 3))["complete"])
+
     def test_an_embedded_model_counts(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             footprint = ('(footprint "X" (model "kicad-embed://x.step") '
                          '(embedded_files (file (name "x.step") (type model))))')
             found = completeness(FIELDS, footprint, Path(folder), self.catalogue(Path(folder), 3))
             self.assertTrue(found["complete"], found)
+
+
+class LibraryFirst(unittest.TestCase):
+    def test_a_firefli_part_missing_from_the_library_is_not_passed_over(self) -> None:
+        # Before 1 Dec 2026 a part the library lookup could not find was skipped unchecked.
+        from types import SimpleNamespace
+        from alx.providers.kicad import KiCadError, KiCadProvider
+
+        def absent(names, project, kind):
+            raise KiCadError("arguments_unusable", {"detail": "no symbol"})
+        stub = SimpleNamespace(_firefli_library=lambda: Path("/nonexistent"), _library_parts=absent)
+        gaps = KiCadProvider._incomplete_parts(stub, ["FireFli_ICs:GONE", "Device:R"], Path("/nonexistent"))
+        self.assertEqual(gaps, {"FireFli_ICs:GONE": ["not in the FireFli library (add_part, then save_library)"]})
 
 
 if __name__ == "__main__":

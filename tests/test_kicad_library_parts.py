@@ -22,6 +22,7 @@ from alx.providers.kicad import KiCadError, KiCadProvider, _non_library_parts, l
 from alx.providers.kicad_library_parts import part_name, with_catalogue_row  # noqa: E402
 from alx.providers.coding_process import run_kicad_engine  # noqa: E402
 from alx.providers.kicad_part_builder import PartSpecError, build_footprint, build_symbol  # noqa: E402
+from support import maker_step  # noqa: E402
 
 KICAD = Path("/Applications/KiCad/KiCad.app/Contents")
 CLI = KICAD / "MacOS/kicad-cli"
@@ -153,12 +154,17 @@ class LibraryCopyTests(unittest.TestCase):
                                                       folder / "storage")
             provider = KiCadProvider(settings, lambda exe, args: subprocess.run([exe, *args], capture_output=True,
                                                                                 text=True))
+            inbox = folder / "inbox"
+            (inbox / "SN74LVC1G123").mkdir(parents=True)
+            (inbox / "SN74LVC1G123" / "DQE0008A.step").write_bytes(maker_step(2.0, 3.0, 0.5))
+            provider.parts_inbox = inbox
             copy = provider.copy_library({"library_dir": str(root)})
             part = {"work_copy_id": copy["work_copy_id"], "library": "ICs", "mpn": "SN74LVC1G123DQER",
                     "manufacturer": "Texas Instruments", "description": "Monostable, DFN-8",
                     "datasheet": "https://www.ti.com/lit/ds/symlink/sn74lvc1g123.pdf", "reference": "U",
                     "pins": PINS8 + [{"number": "9", "name": "EP", "type": "passive", "side": "bottom"}],
-                    "footprint": DFN8, "spice_none": "TI publishes IBIS only for this logic family"}
+                    "footprint": DFN8, "files": "SN74LVC1G123",
+                    "spice_none": "TI publishes IBIS only for this logic family"}
             added = provider.add_part(part)
             self.assertEqual(added["symbol"], "FireFli_ICs:SN74LVC1G123DQER")
             self.assertEqual(added["built"]["pads"], 9)
@@ -172,7 +178,7 @@ class LibraryCopyTests(unittest.TestCase):
             catalogue = (project / "catalogue" / "FireFli_ICs.csv").read_text()
             self.assertIn("SN74LVC1G123DQER", catalogue)
             self.assertIn("no SPICE model from the maker", catalogue)
-            # The generated body is a file in the library, named by the footprint (Fusion needs it).
+            # The maker's model is a file in the library, named by the footprint (Fusion needs it).
             self.assertTrue((project / "3dmodels" / "FireFli_ICs.3dshapes" / "SN74LVC1G123DQER.step").is_file())
             footprint = (project / "footprints" / "FireFli_ICs.pretty" / "SN74LVC1G123DQER.kicad_mod").read_text()
             self.assertIn('${FIREFLI_KICAD_LIB}/3dmodels/FireFli_ICs.3dshapes/SN74LVC1G123DQER.step', footprint)
@@ -201,6 +207,15 @@ class LibraryCopyTests(unittest.TestCase):
             with self.assertRaises(KiCadError) as refused:
                 provider.add_part({k: v for k, v in dict(part, mpn="OTHER").items() if k != "spice_none"})
             self.assertIn("spice", refused.exception.recovery["detail"])
+            # Without the maker's STEP, or with only a box drawn to the datasheet size, it is not added either.
+            with self.assertRaises(KiCadError) as refused:
+                provider.add_part({k: v for k, v in dict(part, mpn="NOSTEP").items() if k != "files"})
+            self.assertIn("no STEP model", refused.exception.recovery["detail"])
+            (inbox / "box").mkdir()
+            (inbox / "box" / "box.step").write_bytes(maker_step(2.0, 3.0, 0.5, curved=False))
+            with self.assertRaises(KiCadError) as refused:
+                provider.add_part(dict(part, mpn="BOXED", files="box"))
+            self.assertIn("only plain boxes", refused.exception.recovery["detail"])
 
     @unittest.skipUnless(CLI.is_file() and Path("/opt/homebrew/bin/ngspice").is_file(), "KiCad or ngspice missing")
     def test_a_pspice_dialect_model_from_the_inbox_is_accepted(self) -> None:
@@ -218,6 +233,8 @@ class LibraryCopyTests(unittest.TestCase):
                                                       folder / "storage")
             provider = KiCadProvider(settings, lambda exe, args: subprocess.run([exe, *args], capture_output=True,
                                                                                 text=True))
+            (inbox / "SOT-23").mkdir()
+            (inbox / "SOT-23" / "SOT-23.step").write_bytes(maker_step(1.0, 0.6, 0.37))
             provider.parts_inbox = inbox
             provider.engine_paths = {"ngspice": Path("/opt/homebrew/bin/ngspice")}
             provider.execute_engine = run_kicad_engine
@@ -226,6 +243,7 @@ class LibraryCopyTests(unittest.TestCase):
             added = provider.add_part({
                 "work_copy_id": copy["work_copy_id"], "library": "ICs", "mpn": "2N7002", "manufacturer": "Diodes",
                 "description": "N-MOSFET", "datasheet": "https://example.test/2n7002.pdf", "reference": "Q",
+                "files": "SOT-23",
                 "pins": [{"number": "1", "name": "G", "type": "input"}, {"number": "2", "name": "S", "type": "passive"},
                          {"number": "3", "name": "D", "type": "passive"}],
                 "footprint": {"package": "pads", "body": [1, 0.6], "height": 0.37, "pads": [

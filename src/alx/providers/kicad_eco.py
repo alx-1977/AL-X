@@ -81,6 +81,10 @@ def _model_present(footprint_text: str, library_root: Path) -> tuple[bool, str]:
             continue
         path = model.replace('${FIREFLI_KICAD_LIB}', str(library_root))
         if '${' not in path and Path(path).is_file():
+            from alx.providers.kicad_models import plain_boxes
+            if plain_boxes(Path(path).read_bytes()):
+                # A box drawn from the datasheet size is a placeholder (Friedl, 1 Dec 2026).
+                return False, "3D model (%s is only plain boxes, not the maker's model)" % Path(path).name
             return True, ''
     return False, '3D model (%s not found)' % models[0]
 

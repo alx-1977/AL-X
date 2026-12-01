@@ -42,3 +42,17 @@ def xero_settings(
         clearance_account=clearance_account,
         dhl_supplier_name=dhl_supplier_name,
     )
+
+
+def maker_step(width: float, depth: float, height: float, curved: bool = True) -> bytes:
+    """A small STEP in mm spanning a package body: with a curved face it stands in for a maker's
+    model; without, it is the plain box a placeholder is (refused, Friedl 1 Dec 2026)."""
+    corners = [(x, y, z) for z in (0.0, height) for y in (-depth / 2, depth / 2) for x in (-width / 2, width / 2)]
+    lines = ["#1=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );"]
+    lines += ["#%d=CARTESIAN_POINT('',(%r,%r,%r));" % ((i + 2,) + c) for i, c in enumerate(corners)]
+    surface = "CYLINDRICAL_SURFACE('',#2,0.1)" if curved else "PLANE('',#2)"
+    lines.append("#10=%s;" % surface)
+    faces = 1 if curved else 6
+    lines += ["#%d=ADVANCED_FACE('',(),#10,.T.);" % (11 + i) for i in range(faces)]
+    lines.append("#20=CLOSED_SHELL('',(%s));" % ",".join("#%d" % (11 + i) for i in range(faces)))
+    return ("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n" + "\n".join(lines) + "\nENDSEC;\nEND-ISO-10303-21;\n").encode()

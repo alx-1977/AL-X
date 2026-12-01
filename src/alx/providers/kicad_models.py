@@ -3,10 +3,10 @@
 PCBs go into Fusion for enclosure design, so every part needs a 3D body; and circuits are
 simulated, so a part needs the maker's SPICE model where the maker publishes one.
 
-- 3D: the maker's STEP (from a maker or SamacSys download Friedl drops in Parts-Inbox), its
-  size checked against the datasheet, or, without one, a body generated from the datasheet's
-  package size and height; a file in the library's 3dmodels folder, which the footprint names
-  as the FireFli resistors and capacitors do.
+- 3D: the maker's STEP (from a maker or SamacSys download in Parts-Inbox), its size checked
+  against the datasheet; a file in the library's 3dmodels folder, which the footprint names as
+  the FireFli resistors and capacitors do. A box drawn from the datasheet size is not a model
+  (Friedl, 1 Dec 2026): the part waits for the maker's STEP.
 - SPICE: the maker's model file goes in the library and the symbol names it (KiCad's
   Sim.* fields); ngspice must load it before the part counts as done.
 
@@ -41,89 +41,15 @@ def step_extent(step: bytes) -> tuple[tuple[float, float, float], tuple[float, f
             tuple(max(p[i] for p in points) for i in range(3)))
 
 
-def box_step(name: str, boxes: list[tuple[float, float, float, float, float, float]]) -> bytes:
-    """A STEP (AP214) of axis-aligned solid boxes (x0, y0, z0, x1, y1, z1) in mm, z up: the
-    package body and its leads, for enclosure fit."""
-    entities: list[str] = []
-
-    def add(text: str) -> int:
-        entities.append(text)
-        return len(entities)
-
-    def point(x, y, z):
-        return add("CARTESIAN_POINT('',(%r,%r,%r))" % (float(x), float(y), float(z)))
-
-    def direction(x, y, z):
-        return add("DIRECTION('',(%r,%r,%r))" % (float(x), float(y), float(z)))
-    context = add("( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#U)) "
-                  "GLOBAL_UNIT_ASSIGNED_CONTEXT((#L,#A,#S)) REPRESENTATION_CONTEXT('','') )")
-    length = add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )")
-    angle = add("( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )")
-    solid_angle = add("( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() )")
-    uncertainty = add("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#%d,'distance_accuracy_value','')"
-                      % length)
-    entities[context - 1] = entities[context - 1].replace("#U", "#%d" % uncertainty).replace(
-        "#L", "#%d" % length).replace("#A", "#%d" % angle).replace("#S", "#%d" % solid_angle)
-    solids = []
-    for x0, y0, z0, x1, y1, z1 in boxes:
-        corners = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
-        vertices = [add("VERTEX_POINT('',#%d)" % point(*c)) for c in corners]
-        edges = {}
-
-        def edge(a, b):
-            key = (min(a, b), max(a, b))
-            if key not in edges:
-                pa, pb = corners[key[0]], corners[key[1]]
-                vec = tuple(pb[i] - pa[i] for i in range(3))
-                size = max(abs(v) for v in vec)
-                line = add("LINE('',#%d,#%d)" % (point(*pa), add("VECTOR('',#%d,%r)" % (
-                    direction(*(v / size for v in vec)), float(size)))))
-                edges[key] = add("EDGE_CURVE('',#%d,#%d,#%d,.T.)" % (vertices[key[0]], vertices[key[1]], line))
-            return edges[key], a < b
-        faces = []
-        # Each face: its four corners counter-clockwise seen from outside, and its outward normal.
-        for loop, normal in (((0, 2, 3, 1), (0, 0, -1)), ((4, 5, 7, 6), (0, 0, 1)), ((0, 1, 5, 4), (0, -1, 0)),
-                             ((2, 6, 7, 3), (0, 1, 0)), ((0, 4, 6, 2), (-1, 0, 0)), ((1, 3, 7, 5), (1, 0, 0))):
-            oriented = []
-            for a, b in zip(loop, loop[1:] + loop[:1]):
-                curve, forward = edge(a, b)
-                oriented.append(add("ORIENTED_EDGE('',*,*,#%d,%s)" % (curve, ".T." if forward else ".F.")))
-            edge_loop = add("EDGE_LOOP('',(%s))" % ",".join("#%d" % o for o in oriented))
-            bound = add("FACE_OUTER_BOUND('',#%d,.T.)" % edge_loop)
-            ax = add("AXIS2_PLACEMENT_3D('',#%d,#%d,$)" % (point(*corners[loop[0]]), direction(*normal)))
-            plane = add("PLANE('',#%d)" % ax)
-            faces.append(add("ADVANCED_FACE('',(#%d),#%d,.T.)" % (bound, plane)))
-        shell = add("CLOSED_SHELL('',(%s))" % ",".join("#%d" % f for f in faces))
-        solids.append(add("MANIFOLD_SOLID_BREP('',#%d)" % shell))
-    origin = add("AXIS2_PLACEMENT_3D('',#%d,#%d,#%d)" % (point(0, 0, 0), direction(0, 0, 1), direction(1, 0, 0)))
-    shape = add("ADVANCED_BREP_SHAPE_REPRESENTATION('%s',(%s,#%d),#%d)"
-                % (name, ",".join("#%d" % s for s in solids), origin, context))
-    application = add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')")
-    add("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#%d)" % application)
-    product_context = add("PRODUCT_CONTEXT('',#%d,'mechanical')" % application)
-    product = add("PRODUCT('%s','%s','',(#%d))" % (name, name, product_context))
-    formation = add("PRODUCT_DEFINITION_FORMATION('','',#%d)" % product)
-    definition_context = add("PRODUCT_DEFINITION_CONTEXT('part definition',#%d,'design')" % application)
-    definition = add("PRODUCT_DEFINITION('design','',#%d,#%d)" % (formation, definition_context))
-    shape_definition = add("PRODUCT_DEFINITION_SHAPE('','',#%d)" % definition)
-    add("SHAPE_DEFINITION_REPRESENTATION(#%d,#%d)" % (shape_definition, shape))
-    body = "\n".join("#%d=%s;" % (i, text) for i, text in enumerate(entities, 1))
-    header = ("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('FireFli generated body'),'2;1');\n"
-              "FILE_NAME('%s.step','',(''),(''),'AL/X','AL/X','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n"
-              "ENDSEC;\nDATA;\n" % name)
-    return (header + body + "\nENDSEC;\nEND-ISO-10303-21;\n").encode("ascii")
-
-
-def body_boxes(spec: dict[str, Any], pads: list[tuple[float, float, float, float]]) -> list[tuple]:
-    """The package body (datasheet width, height in the board plane, and its height above the
-    board) and, under it, a thin plate for each pad: KiCad's footprint axes (x right, y down)
-    become the model's x and -y."""
-    width, depth = (float(v) for v in spec["body"])
-    tall = float(spec["height"])
-    boxes = [(-width / 2, -depth / 2, 0.0, width / 2, depth / 2, tall)]
-    for x0, y0, x1, y1 in pads:
-        boxes.append((x0, -y1, 0.0, x1, -y0, min(0.05, tall / 4)))
-    return boxes
+def plain_boxes(step: bytes) -> bool:
+    """Whether a STEP model is nothing but plain boxes: every solid six flat faces and no curved
+    surface anywhere. A maker's model has leads, radii and an actuator; a box drawn from the
+    datasheet size is only a placeholder (Friedl, 1 Dec 2026: the back-hinge FPC came in as one)."""
+    source = step.decode("latin-1", "replace").upper()
+    faces = len(re.findall(r"\bADVANCED_FACE\s*\(", source))
+    shells = len(re.findall(r"\b(?:CLOSED|OPEN)_SHELL\s*\(", source))
+    curved = re.search(r"\b(?:CYLINDRICAL|CONICAL|SPHERICAL|TOROIDAL|B_SPLINE|SURFACE_OF_)", source)
+    return curved is None and shells > 0 and faces == 6 * shells
 
 
 def with_model(footprint: str, path: str, offset=(0.0, 0.0, 0.0), rotate=(0.0, 0.0, 0.0)) -> str:
@@ -234,5 +160,5 @@ def check_deck(library_name: str, model: dict[str, Any], name: str) -> str:
             % (library_name, part, loads))
 
 
-__all__ = ["DEVICE_NODES", "KICAD_DEVICE", "body_boxes", "box_step", "check_deck", "model_placement", "package_files",
+__all__ = ["DEVICE_NODES", "KICAD_DEVICE", "check_deck", "model_placement", "package_files", "plain_boxes",
            "spice_models", "step_extent", "with_model"]
