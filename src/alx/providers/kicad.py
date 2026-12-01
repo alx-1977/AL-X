@@ -4307,8 +4307,10 @@ class KiCadProvider:
         """The change order of a job (D-085): built by code from her copy against his original, so
         nothing is left out, and kept so his one yes is to exactly this."""
         from alx.providers.kicad_eco import part_changes, parts_list
-        reasons = arguments.get('reasons') or {}
-        unsure = arguments.get('unsure') or []
+        # Plain lists and dicts: the broker hands them over read-only, as tuples (1 Dec: her reasons
+        # and unsure notes were refused twice and the change order went out without them).
+        reasons = plain(arguments.get('reasons')) or {}
+        unsure = plain(arguments.get('unsure')) or []
         if not isinstance(reasons, Mapping) or not isinstance(unsure, list) or len(unsure) > 50:
             raise KiCadError('arguments_unusable', {'detail': 'reasons maps a reference to why; unsure is a list '
                                                     'of up to 50 {item, suggestion}'})

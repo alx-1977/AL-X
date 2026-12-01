@@ -269,6 +269,11 @@ class KiCadTests(unittest.TestCase):
                             work_copy_revision=checked['work_copy_revision'])
         self.assertEqual(refused.failure['code'], 'arguments_unusable')
         self.assertIn('change order', refused.failure['recovery']['detail'])
+        # Refused as a read: it never takes his yes, which the write_back needs (1 Dec).
+        from alx.contracts import SideEffect
+        from alx.tools.kicad import DEFINITION
+        self.assertIs(DEFINITION.effect_for({'action': 'approve_step', 'step': 'routing'}), SideEffect.NONE)
+        self.assertIs(DEFINITION.effect_for({'action': 'approve_step', 'step': 'placement'}), SideEffect.EFFECTFUL)
 
     def success(self, name, **arguments):
         result = self.call(name, **arguments)
@@ -1354,8 +1359,10 @@ Path(sys.argv[1]).with_suffix('.kicad_sch').write_text('(kicad_sch (version 2))\
         args = self.write_args(moved)
         missing = self.call('write_back_kicad_board', **dict(args, change_order_id=''))
         self.assertEqual(missing.failure['code'], 'change_order_required')
-        order = self.change_order(copy, reasons={'U1': 'clear of the antenna'},
-                                  unsure=[{'item': 'U1 rotation', 'suggestion': 'leave as is'}])
+        # As the broker hands them over: read-only, a tuple (1 Dec: refused twice as "not a list").
+        from types import MappingProxyType
+        order = self.change_order(copy, reasons=MappingProxyType({'U1': 'clear of the antenna'}),
+                                  unsure=(MappingProxyType({'item': 'U1 rotation', 'suggestion': 'leave as is'}),))
         self.assertEqual(list(order['files_to_write']), ['test.kicad_pcb'])
         self.assertEqual(order['steps']['placement'], 'approved')
         self.assertEqual(order['unsure'][0]['item'], 'U1 rotation')

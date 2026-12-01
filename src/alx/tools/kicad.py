@@ -798,7 +798,10 @@ DEFINITION = CapabilityDefinition(KICAD,
     obj({'action': S, 'result': MAP, 'image_sha256s': array(S)}, ('action', 'result')),
     SideEffect.EFFECTFUL, FAILURES,
     trace_fields=('action',),
-    read_only_when=tuple((('action', name),) for name in FREE_ACTIONS),
+    # A routing approval does not exist (D-085) and is refused: as a read it never takes his yes,
+    # which a later write_back needs (1 Dec: "approve the routing" spent it and write_back was refused).
+    read_only_when=tuple((('action', name),) for name in FREE_ACTIONS)
+    + ((('action', KiCadAction.APPROVE_STEP.value), ('step', 'routing')),),
 )
 DEFINITIONS = (DEFINITION,)
 
