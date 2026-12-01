@@ -63,9 +63,10 @@ def schematic():
 
 @unittest.skipUnless(PYTHON.is_file() and CLI.is_file() and DEVICE.is_file(), "KiCad is not installed")
 class SchematicHelperTests(unittest.TestCase):
-    def run_script(self, folder, script, symbols=None, project="t"):
+    def run_script(self, folder, script, symbols=None, project="t", earlier=None):
         program = Path(folder) / "edit.py"
         program.write_text(HELPERS + SCHEMATIC_HELPERS + "_LIBRARY_SYMBOLS.update(%r)\n" % (symbols or {})
+                           + "_EARLIER_SHEETS.update(%r)\n" % (earlier or {})
                            + script_runner(script))
         done = subprocess.run([str(PYTHON), str(program), str(Path(folder) / (project + ".kicad_pcb"))],
                               capture_output=True, text=True, cwd=folder, timeout=120)
@@ -108,6 +109,26 @@ block_grid(s, "combined", (25.4, 63.5), ["left", "right"], ["top", "bottom"],
 """)
             violations = label_violations(top, model)
             self.assertEqual({issue["net"] for issue in violations.values()}, {"/RS485_D", "/RS485_R"})
+
+    def test_a_part_comes_back_as_an_earlier_version_drew_it(self):
+        """1 Dec 2026: putting SW3 back took 160 reads of old sheet files and a hand redraw."""
+        with tempfile.TemporaryDirectory() as folder:
+            top = Path(folder, "t.kicad_sch")
+            shutil.copyfile(P0005_FIXTURE, top)
+            before = self.netlist(folder)
+            earlier = {"t.kicad_sch": top.read_text()}
+            self.run_script(folder, 's = sheet("t.kicad_sch")\ns.remove_symbol("R10")\ns.save()')
+            self.assertNotEqual(self.netlist(folder), before)
+            out = self.run_script(folder, """
+print(restore_parts(["R10"]))
+try:
+    restore_parts(["R11"])
+except ValueError as error:
+    print("refused", error)
+""", earlier=earlier)
+            self.assertIn("'parts': ['R10']", out)
+            self.assertIn("refused R11 already in this copy", out)
+            self.assertEqual(self.netlist(folder), before)
 
     def test_p0005_power_and_ic_orientation_follow_library_graphics(self):
         from alx.providers.kicad_style import orientation_violations

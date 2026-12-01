@@ -103,6 +103,8 @@ read_reference for datasheets and other evidence files.
 - At the start of a schematic job read /Users/friedlbasson/Desktop/VSC/FireFli-KiCad-Lib/SCHEMATIC_STANDARD.md. \
 Use a FireFli design block when one fits.
 - Define a block_grid, place parts with place_in_slot and mirror twin blocks with mirror_block.
+- To put back a part an earlier version had, use restore_parts with earlier set to that version; \
+on the board, add_part it at the position inspect gives for it on that version's board.
 - Use route for wires inside a block and labels or ports between blocks. Put block information in info_table.
 - Place supplies and grounds with s.place_power and check symbol orientation with s.upright. +If it reports pins that need rewiring, plan their reconnection before flipping the symbol.
 - After adding or moving a root sheet symbol, call arrange_root with all root sheets in signal order.

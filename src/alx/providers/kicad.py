@@ -1943,6 +1943,7 @@ class KiCadProvider:
                 except KiCadError:
                     if not self._sheet_has_symbol(project, name):
                         raise
+            earlier = self._earlier_sheets(arguments['earlier']) if arguments.get('earlier') else {}
             if symbols and not meta.get('library'):
                 # Library first (D-085): a part goes on his design only when it is complete in the
                 # library. One already in the design stays as it is.
@@ -1981,6 +1982,7 @@ class KiCadProvider:
                                            + '_DESIGN_BLOCKS.update(%a)\n' % blocks
                                            + '_LIBRARY_FOOTPRINTS.update(%a)\n' % footprints
                                            + '_LIBRARY_SYMBOLS.update(%a)\n' % symbols
+                                           + '_EARLIER_SHEETS.update(%a)\n' % earlier
                                            + script_runner(script))
                     stage = 'script'
                     executed = self.execute_python(str(self.settings.kicad_python), script_path, board)
@@ -3406,6 +3408,33 @@ class KiCadProvider:
                     'next': ('measure the footprint against the datasheet land pattern with check_kicad_layout '
                              '(footprint %s/%s), correct it if it differs, then save_library the copy (no approval)'
                              % (stem, footprint_field.split(':', 1)[1]))}
+
+    def _earlier_sheets(self, given):
+        """The schematic sheets of an earlier version of a project (a backup or history folder, or
+        a KiCad backup zip), by file name, for restore_parts: her script reads only its copy."""
+        import zipfile
+        from alx.providers.reference_file import ReferenceError as _Refused, reference_path
+        location = self._reference_location(given)
+        try:
+            location = reference_path(location)
+        except _Refused as error:
+            raise KiCadError('path_denied', {'detail': 'earlier is not readable here. ' + self._where_things_are()}) from error
+        found = {}
+        if location.is_dir():
+            for path in sorted(location.glob('*.kicad_sch'))[:60]:
+                if path.is_file() and not path.is_symlink() and path.stat().st_size <= 32_000_000:
+                    found[path.name] = path.read_text(errors='replace')
+        elif location.is_file() and zipfile.is_zipfile(location):
+            with zipfile.ZipFile(location) as bundle:
+                for entry in bundle.infolist()[:20000]:
+                    name = Path(entry.filename).name
+                    if (name.endswith('.kicad_sch') and '..' not in Path(entry.filename).parts
+                            and entry.file_size <= 32_000_000 and len(found) < 60):
+                        found[name] = bundle.read(entry).decode('utf-8', 'replace')
+        if not found:
+            raise KiCadError('arguments_unusable', {'detail': 'earlier names a folder or KiCad backup zip holding '
+                                                    'the project\'s .kicad_sch files; %s has none' % location})
+        return found
 
     def set_model(self, arguments):
         """The maker's 3D model on a part already in the library copy (1 Dec 2026). Without it the

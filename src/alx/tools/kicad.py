@@ -130,6 +130,9 @@ _ACTION_DEFINITIONS = (
         'split_sheet(source_file,region,new_name,new_file,keep="remaining") -> {references,items,crossings}; '
         'keep="moved" retains the region on the source instance and transfers the rest.\n'
         'copy_layout(file,ref_map,area,offset,target_area=None) -> {references,items}.\n'
+        'restore_parts(refs) puts parts back as an earlier version drew them, with their wiring, labels '
+        'and power symbols, in one call: name that version in earlier (a backups or .history folder, or '
+        'a KiCad backup zip); never read old sheet files to redraw a part -> {sheet: {parts,items}}.\n'
         'block_grid(sheet,name,origin,columns,rows,col_pitch=12.7,row_pitch=7.62) -> named slots.\n'
         'place_in_slot(sheet,ref,block,column,row,rotation=0) -> (x,y); '
         'mirror_block(sheet,source_block,target_block,ref_map,axis="y") -> anchors by ref.\n'
@@ -226,7 +229,7 @@ _ACTION_DEFINITIONS = (
         'new_findings), how many it no longer has (resolved), and schematic/board disagreements '
         'that are new (schematic_vs_board_new) - judge the work by these, not by totals.',
         obj({'work_copy_id': S, 'script': S, 'intent': array(MAP), 'footprints': array(S), 'symbols': array(S),
-             'revert_to': S, 'work_copy_revision': S}, ('work_copy_id',)),
+             'earlier': S, 'revert_to': S, 'work_copy_revision': S}, ('work_copy_id',)),
         obj({'work_copy_id': S, 'work_copy_revision': S, 'stdout': S, 'stderr': S,
              'change_report': CHANGE_REPORT, 'before': TOTALS, 'after': TOTALS, 'steps': MAP,
              'not_library_parts': obj({'parts': array(S), 'detail': S}, ('parts', 'detail'))},

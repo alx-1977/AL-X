@@ -125,5 +125,24 @@ class LibraryFirst(unittest.TestCase):
         self.assertEqual(gaps, {"FireFli_ICs:GONE": ["not in the FireFli library (add_part, then save_library)"]})
 
 
+class EarlierVersion(unittest.TestCase):
+    def test_an_earlier_version_is_read_from_a_folder_or_a_backup_zip(self) -> None:
+        import zipfile
+        from types import SimpleNamespace
+        from alx.providers.kicad import KiCadError, KiCadProvider
+        stub = SimpleNamespace(_reference_location=lambda given: Path(given), _where_things_are=lambda: "")
+        with tempfile.TemporaryDirectory(dir=Path.home()) as folder:
+            folder = Path(folder)
+            (folder / "old").mkdir()
+            (folder / "old" / "a.kicad_sch").write_text("(kicad_sch)")
+            (folder / "old" / "notes.txt").write_text("x")
+            self.assertEqual(KiCadProvider._earlier_sheets(stub, str(folder / "old")), {"a.kicad_sch": "(kicad_sch)"})
+            with zipfile.ZipFile(folder / "b.zip", "w") as bundle:
+                bundle.writestr("proj/b.kicad_sch", "(kicad_sch b)")
+            self.assertEqual(KiCadProvider._earlier_sheets(stub, str(folder / "b.zip")), {"b.kicad_sch": "(kicad_sch b)"})
+            with self.assertRaises(KiCadError):
+                KiCadProvider._earlier_sheets(stub, str(folder / "nothing"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,9 @@ _TOKEN = _re.compile(r'\s*(\(|\)|"(?:[^"\\]|\\.)*"|[^\s()]+)')
 # Library symbols the edit named (symbols: ["FireFli_ICs:RFSW6024TR13"]), copied
 # in by the tool: the script cannot read his library itself.
 _LIBRARY_SYMBOLS = {}
+# Sheets of an earlier version of the project the edit named (earlier: a backup folder), by
+# file name, copied in by the tool for restore_parts.
+_EARLIER_SHEETS = {}
 _DESIGN_BLOCKS = {}
 
 
@@ -2918,6 +2921,174 @@ def copy_layout(file, ref_map, area, offset, target_area=None):
         s._append(block)
     s.save()
     return {"references": dict(ref_map), "items": len(blocks)}
+
+def restore_parts(refs):
+    """Put parts back as an earlier version of the project drew them: each symbol with the
+    wires, junctions, labels, power symbols and no-connect marks joined to its pins on that
+    sheet, into the same sheet of this copy, where they were. Name the earlier version in the
+    edit (earlier: a backup or history folder of the project). Items already there are kept,
+    not doubled; power symbols get free #PWR/#FLG references. Refuses a reference still in the
+    copy and a part that would sit on another. Save is done; returns {sheet: {parts, items}}.
+    1 Dec 2026: putting SW3 back took 160 reads of old sheet files."""
+    import uuid as _uid
+    if not _EARLIER_SHEETS:
+        raise ValueError("name the earlier version in the edit (earlier: its folder) so the tool copies it in")
+    refs = [refs] if isinstance(refs, str) else list(refs)
+    present = {item["ref"] for name in sheets() for item in sheet(name).symbols()}
+    still = sorted(set(refs) & present)
+    if still:
+        raise ValueError("%s already in this copy; restore_parts only puts back what is gone" % ", ".join(still))
+    taken = {r for r in present if r.startswith("#")}
+    found, report = set(), {}
+    for name, text in sorted(_EARLIER_SHEETS.items()):
+        old = Sheet.__new__(Sheet)
+        old.path, old.text = _os.path.join(_os.path.dirname(BOARD_PATH), name), text
+        root, spans = old._tree()
+        libs = old._libs(root)
+        items = [(item, _geometry(item, old, libs)) for item in root if isinstance(item, list)
+                 and _head(item) in ("symbol", "wire", "junction", "no_connect", "label", "global_label",
+                                     "hierarchical_label")]
+        start = [(item, points) for item, points in items if _head(item) == "symbol" and old._ref(item) in refs]
+        if not start:
+            continue
+        if not _os.path.isfile(old.path):
+            raise ValueError("%s is not a sheet of this copy" % name)
+        chosen = {id(item) for item, _ in start}
+        frontier = {p for _, points in start for p in points[1:]}
+        pins = set(frontier)
+        # Wiring that reaches another part is that part's, as the sheet is now, not this one's.
+        others = {q for item, points in items if _head(item) == "symbol" and id(item) not in chosen
+                  and not old._ref(item).startswith("#") for q in points[1:]}
+        wires = []
+        grew = True
+        while grew:
+            grew = False
+            for item, points in items:
+                if id(item) in chosen or not points:
+                    continue
+                kind = _head(item)
+                if kind == "wire":
+                    segs = list(zip(points, points[1:]))
+                    if any(_on(q, a, b) for q in others for a, b in segs):
+                        continue
+                    hit = (any(_on(q, a, b) for q in frontier for a, b in segs)
+                           or any(_on(q, a, b) for q in (points[0], points[-1]) for w in wires for a, b in w))
+                    if hit:
+                        chosen.add(id(item)); wires.append(segs); frontier |= {points[0], points[-1]}; grew = True
+                elif kind == "symbol":
+                    power = old._ref(item).startswith("#")
+                    if power and any(q in frontier or any(_on(q, a, b) for w in wires for a, b in w)
+                                     for q in points[1:]):
+                        chosen.add(id(item)); frontier |= set(points[1:]); grew = True
+                elif kind == "no_connect":
+                    if points[0] in pins:
+                        chosen.add(id(item)); grew = True
+                elif points[0] in frontier or any(_on(points[0], a, b) for w in wires for a, b in w):
+                    chosen.add(id(item)); grew = True
+        # Trim what now leads nowhere: a wire end joined to nothing kept goes, until none is left.
+        kept = {id(item): (item, points) for item, points in items if id(item) in chosen}
+        trimmed = True
+        while trimmed:
+            trimmed = False
+            ends = set(pins)
+            segs = {}
+            for key, (item, points) in kept.items():
+                if _head(item) == "wire":
+                    segs[key] = list(zip(points, points[1:]))
+                elif _head(item) == "symbol" and old._ref(item).startswith("#"):
+                    ends |= set(points[1:])
+                elif _head(item) in ("label", "global_label", "hierarchical_label"):
+                    ends.add(points[0])
+            for key, own in segs.items():
+                if any(e not in ends and not any(_on(e, a, b) for k, w in segs.items() if k != key for a, b in w)
+                       for e in (own[0][0], own[-1][1])):
+                    del kept[key]
+                    trimmed = True
+                    break
+        segs = [w for w in (list(zip(p, p[1:])) for item, p in kept.values() if _head(item) == "wire")]
+        def joined(q):
+            return q in pins or any(_on(q, a, b) for w in segs for a, b in w)
+        chosen = {key for key, (item, points) in kept.items()
+                  if _head(item) in ("wire", "no_connect")
+                  or (_head(item) == "symbol" and not old._ref(item).startswith("#"))
+                  or (_head(item) == "symbol" and any(joined(q) for q in points[1:]))
+                  or (_head(item) not in ("symbol", "wire", "no_connect") and joined(points[0]))}
+        here = sheet(name)
+        hr, hspans = here._tree()
+        hlibs = here._libs(hr)
+        existing = {(_head(item), tuple(sorted(_geometry(item, here, hlibs)))) for item in hr if isinstance(item, list)}
+        imports, blocks, parts, labels_added = {}, [], [], []
+        # Instances point at this sheet as the design is now: the earlier version may predate a
+        # hierarchy (16 Nov P0009 backup), so its path and project name are not reused.
+        sibling = next((n for n in _children(hr, "symbol") if _child(n, "instances")), None)
+        if sibling is None:
+            raise ValueError("%s has no placed symbol to take its instance path from" % name)
+        project_node = _child(_child(sibling, "instances"), "project")
+        path_node = _child(project_node, "path")
+        here_project, here_path = project_node[1], path_node[1]
+        for item, points in items:
+            if id(item) not in chosen:
+                continue
+            kind = _head(item)
+            if (kind, tuple(sorted(points))) in existing and kind != "symbol":
+                continue
+            block = old.text[spans[id(item)][0]:spans[id(item)][1]]
+            if kind == "symbol":
+                ref = old._ref(item)
+                lib = _unq(_child(item, "lib_id")[1])
+                entries = [n for n in _walk(_child(item, "instances") or []) if _head(n) == "path"]
+                if len(entries) != 1:
+                    raise ValueError("%s has %d instances in the earlier version; restore_parts takes one" % (ref, len(entries)))
+                block = _re.sub(r'(\(project\s+)"(?:[^"\\]|\\.)*"', lambda m: m[1] + here_project, block, count=1)
+                block = _re.sub(r'(\(path\s+)"[^"]*"', lambda m: m[1] + here_path, block, count=1)
+                if lib not in hlibs and lib not in imports:
+                    imports[lib] = old._libs(root)[lib]
+                if ref.startswith("#"):
+                    if (kind, tuple(sorted(points))) in existing:
+                        continue
+                    prefix = _re.match(r"#[A-Za-z]+", ref).group(0)
+                    number = 1
+                    while "%s%02d" % (prefix, number) in taken:
+                        number += 1
+                    fresh = "%s%02d" % (prefix, number)
+                    taken.add(fresh)
+                    block = block.replace('"%s"' % ref, '"%s"' % fresh)
+                    block = _re.sub(r'\(uuid "[^"]+"\)', lambda m: '(uuid "%s")' % _uid.uuid4(), block)
+                else:
+                    parts.append(ref)
+                    found.add(ref)
+            else:
+                block = _re.sub(r'\(uuid "[^"]+"\)', lambda m: '(uuid "%s")' % _uid.uuid4(), block)
+                if kind in ("label", "global_label", "hierarchical_label"):
+                    labels_added.append(_unq(item[1]))
+            blocks.append(block)
+        if imports:
+            end = hspans[id(_child(hr, "lib_symbols"))][1] - 1
+            here.text = here.text[:end] + "\n".join(map(_sexp, imports.values())) + here.text[end:]
+        before = dict(here._scene()["parts"])
+        for block in blocks:
+            here._append("\t" + block)
+        scene = here._scene()["parts"]
+        for ref in parts:
+            body = [b for n, b in scene if n == ref]
+            for other, (x0, y0, x1, y1) in before.items():
+                if body and max(x0, body[0][0]) < min(x1, body[0][2]) and max(y0, body[0][1]) < min(y1, body[0][3]):
+                    raise ValueError("%s would sit on %s, which is there now; nothing was saved" % (ref, other))
+        here.save()
+        report[name] = {"parts": parts, "items": len(blocks)}
+        names_now = set()
+        for other in sheets():
+            names_now |= {l["name"] for l in sheet(other).labels()} if other != name else set()
+        names_now |= {l["name"] for l in here.labels()} - set(labels_added)
+        lonely = sorted(set(labels_added) - names_now)
+        if lonely:
+            # 1 Dec: an older version named the DISC line Charger_DISC; nothing now does.
+            report[name]["labels_nothing_else_uses"] = lonely
+    missing = sorted(set(refs) - found)
+    if missing:
+        raise ValueError("%s not in the earlier version's sheets (%s)" % (", ".join(missing), ", ".join(sorted(_EARLIER_SHEETS))))
+    return report
+
 
 def help(name):
     """Return any helper's full docstring by name ("split_sheet", "Sheet.add_wire", "add_teardrops").
