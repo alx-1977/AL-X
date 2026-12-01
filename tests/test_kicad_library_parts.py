@@ -145,6 +145,40 @@ class LibraryCopyTests(unittest.TestCase):
             (Path(folder) / "a.kicad_sch").write_text(sheet)
             self.assertEqual(_non_library_parts(folder), [("D14", "Device:D_Schottky")])
 
+    def test_a_library_part_takes_the_makers_model_without_reading_it(self) -> None:
+        """1 Dec: the back-hinge FPC's STEP was read in 142 pieces and pasted in by scripts."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve()
+            root = self.library(folder)
+            (root / "footprints" / "FireFli_ICs.pretty" / "DFN8.kicad_mod").write_text(
+                '(footprint "DFN8"\n\t(layer "F.Cu")\n\t(model "${FIREFLI_KICAD_LIB}/3dmodels/x-envelope.step")\n)\n')
+            inbox = folder / "inbox"
+            (inbox / "maker").mkdir(parents=True)
+            (inbox / "maker" / "DFN8.stp").write_bytes(maker_step(2.0, 3.0, 0.5))
+            (inbox / "box").mkdir()
+            (inbox / "box" / "box.step").write_bytes(maker_step(2.0, 3.0, 0.5, curved=False))
+            settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder / "designs")},
+                                                      folder / "storage")
+            provider = KiCadProvider(settings, lambda exe, args: None)
+            provider.parts_inbox = inbox
+            copy = provider.copy_library({"library_dir": str(root)})["work_copy_id"]
+            done = provider.set_model({"work_copy_id": copy, "footprint": "FireFli_ICs:DFN8", "files": "maker",
+                                       "body": [2.0, 3.0]})
+            self.assertEqual(done["footprint"], "FireFli_ICs/DFN8")
+            self.assertIn("refresh_models", done["next"])
+            project = settings.work_root / copy / "project"
+            footprint = (project / "footprints" / "FireFli_ICs.pretty" / "DFN8.kicad_mod").read_text()
+            self.assertIn('(model "${FIREFLI_KICAD_LIB}/3dmodels/FireFli_ICs.3dshapes/DFN8.step"', footprint)
+            self.assertNotIn("envelope", footprint)
+            self.assertEqual((project / "3dmodels" / "FireFli_ICs.3dshapes" / "DFN8.step").read_bytes(),
+                             maker_step(2.0, 3.0, 0.5))
+            for wrong, says in (({"files": "box"}, "only plain boxes"), ({"body": [8.0, 3.0]}, "datasheet body"),
+                                ({"footprint": "FireFli_ICs/NONE"}, "no footprint")):
+                with self.assertRaises(KiCadError) as refused:
+                    provider.set_model(dict({"work_copy_id": copy, "footprint": "FireFli_ICs/DFN8", "files": "maker",
+                                             "body": [2.0, 3.0]}, **wrong))
+                self.assertIn(says, refused.exception.recovery["detail"])
+
     @unittest.skipUnless(CLI.is_file(), "KiCad is not installed")
     def test_a_part_is_built_from_the_datasheet_and_kicad_reads_it(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

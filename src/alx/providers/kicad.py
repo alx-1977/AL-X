@@ -239,6 +239,11 @@ def top_level_sheets(project):
 
 def script_hint(stderr):
     """What a common edit-script failure means, so she need not work it out (2026-11-13)."""
+    if 'Operation not permitted: ' in stderr and 'fork_exec' not in stderr:
+        # 1 Dec: four reads of a Parts-Inbox STEP, the library and evidence were told "cannot run DRC".
+        return ('A script reads and writes only its own work copy. A maker\'s 3D model goes in with '
+                'set_model, a new part with add_part, library footprints and symbols by naming them in '
+                'the edit\'s footprints and symbols; read_reference reads datasheets.')
     if any(mark in stderr for mark in ('WriteDRCReport', 'fork_exec', 'Operation not permitted')):
         return ('A script cannot run DRC or start programs. Every edit report already gives '
                 'DRC totals; for the findings, use action check on this copy.')
@@ -3401,6 +3406,46 @@ class KiCadProvider:
                     'next': ('measure the footprint against the datasheet land pattern with check_kicad_layout '
                              '(footprint %s/%s), correct it if it differs, then save_library the copy (no approval)'
                              % (stem, footprint_field.split(':', 1)[1]))}
+
+    def set_model(self, arguments):
+        """The maker's 3D model on a part already in the library copy (1 Dec 2026). Without it the
+        back-hinge FPC's real STEP took 230 calls: read in 24 kB pieces and pasted in by scripts."""
+        with self._locked(arguments['work_copy_id']):
+            root, meta = self._load(arguments['work_copy_id'])
+            if not meta.get('library'):
+                raise KiCadError('arguments_unusable', {'detail': 'set_model needs a copy_library work copy; a '
+                                                        'board copy then takes it with refresh_models in an edit'})
+            given = str(arguments.get('footprint') or '').strip().replace(':', '/', 1)
+            body = arguments.get('body')
+            if not re.fullmatch(r'[^/\\:]+/[^/\\:]+', given):
+                raise KiCadError('arguments_unusable', {'detail': 'footprint is LIBRARY/NAME'})
+            if (not isinstance(body, list) or len(body) != 2
+                    or not all(isinstance(v, (int, float)) and v > 0 for v in body)):
+                raise KiCadError('arguments_unusable', {'detail': 'body is [width, depth] in mm from the datasheet'})
+            library, name = given.split('/', 1)
+            stem = 'FireFli_' + re.sub(r'^FireFli_', '', library)
+            project = root / 'project'
+            target = project / 'footprints' / (stem + '.pretty') / (name + '.kicad_mod')
+            if not target.is_file() or target.is_symlink():
+                raise KiCadError('arguments_unusable', {'detail': 'no footprint %s/%s in this library copy'
+                                                        % (stem, name)})
+            package = self._part_package(arguments['files'])
+            model = self._part_model(stem, name, {'body': body}, target.read_text(), package,
+                                     arguments.get('model_file'), plain(arguments.get('model_placement')))
+            footprint_text = model.pop('footprint')
+            try:
+                sexpr(footprint_text)
+            except Exception as error:  # noqa: BLE001 - a footprint KiCad could not read is never written
+                raise KiCadError('arguments_unusable', {'detail': 'the footprint does not read back: %s' % error})
+            with self._change(root, meta):
+                target.write_text(footprint_text)
+                shapes = project / '3dmodels' / (stem + '.3dshapes')
+                shapes.mkdir(parents=True, exist_ok=True)
+                (shapes / (name + '.step')).write_bytes(model.pop('step'))
+            return {'footprint': '%s/%s' % (stem, name), 'model': model,
+                    'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
+                    'next': ('save_library the copy; a board copy that placed %s/%s takes it with an edit naming '
+                             'it in footprints and calling refresh_models(board, "%s/%s")' % (stem, name, stem, name))}
 
     def _library_parts(self, names, project, kind):
         """Library footprints or symbols an edit names, read from KiCad's own library tables.

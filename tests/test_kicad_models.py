@@ -30,6 +30,15 @@ LEGACY = '''(module "X" (layer F.Cu)
 
 
 class ModelTests(unittest.TestCase):
+    def test_a_new_model_replaces_one_written_on_one_line(self) -> None:
+        # 1 Dec: the one-line model of 687124182122 was kept beside the new one.
+        footprint = ('(footprint "A"\n\t(layer "F.Cu")\n\t(model "old (1).step" (offset (xyz 0 0 0)) '
+                     '(scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))\n)\n')
+        text = with_model(footprint, "new.step")
+        self.assertEqual(text.count("(model "), 1)
+        self.assertIn('(model "new.step"', text)
+        self.assertEqual(text.count("("), text.count(")"))
+
     def test_a_box_is_not_a_model(self) -> None:
         # The back-hinge FPC came in as one box (1 Dec 2026); a maker's model has curved faces.
         self.assertTrue(plain_boxes(maker_step(2.0, 3.0, 0.75, curved=False)))

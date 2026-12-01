@@ -723,6 +723,25 @@ def replace_part(board, ref, footprint, pin_nets=None):
     return dict(describe(board, ref), unconnected=sorted(set(unconnected)))
 
 
+
+def refresh_models(board, footprint):
+    """Every placed copy of a library footprint (named in the edit's footprints) takes the
+    library's 3D models, nothing else: pads, position and nets stay. After set_model."""
+    library = _library_footprint(footprint)
+    wanted = footprint.replace("/", ":", 1)
+    changed = []
+    for item in board.GetFootprints():
+        if item.GetFPIDAsString() != wanted:
+            continue
+        models = item.Models()
+        models.clear()
+        for model in library.Models():
+            models.push_back(model)
+        changed.append(item.GetReference())
+    if not changed:
+        raise ValueError("no part on the board uses %s" % wanted)
+    return {"refreshed": sorted(changed), "models": [model.m_Filename for model in library.Models()]}
+
 def add_via(board, net, at, diameter=0.6, drill=0.3):
     """A through via on a net at (x, y) mm."""
     code = board.FindNet(net)

@@ -186,7 +186,9 @@ _ACTION_DEFINITIONS = (
         "teardrop areas, which a moved part leaves behind as stray copper (remove them); "
         "replace_part(b, ref, 'LIBRARY/NAME', pin_nets={pad: net}) swaps a part for a library "
         "footprint in its place, keeping reference, fields, side and schematic link, after "
-        "naming it in footprints so the tool copies it in; footprints and symbols are found in his "
+        "naming it in footprints so the tool copies it in; refresh_models(b, 'LIBRARY/NAME') gives every "
+        "placed copy of that footprint the library's 3D model (after set_model), nothing else changes; "
+        "footprints and symbols are found in his "
         "library tables, in KiCad's own libraries (power:GND, Device:R) and, for symbols, among those "
         "the project already uses (inspect_schematic lists them) (pads with no net come back as "
         "unconnected); add_part(b, ref, 'LIBRARY/NAME', (x, y), rotation, side, value, pin_nets) "
@@ -469,6 +471,22 @@ SAVE_LIBRARY = CapabilityDefinition('save_library',
     SideEffect.NONE, FAILURES)
 
 
+SET_MODEL = CapabilityDefinition('set_model',
+    'Give a part already in the FireFli library the maker\'s 3D model, in a copy_library work copy '
+    '(work_copy_id): footprint LIBRARY/NAME (FireFli_Connectors/687124182122), files names the maker or '
+    'SamacSys download in Parts-Inbox, body [width, depth] mm from the datasheet so the STEP is checked '
+    'against it, model_file picks one STEP when the download has several, model_placement {offset, rotate} '
+    'places it when the download does not. The STEP is copied into the library by the tool: never read it '
+    'yourself. A box drawn from the datasheet size is refused. Then save_library the copy; a board copy '
+    'that already placed the footprint takes the new model with an edit naming it in footprints and '
+    'calling refresh_models(board, "LIBRARY/NAME").',
+    obj({'work_copy_id': S, 'footprint': S, 'files': S, 'body': array(N),
+         'model_file': S, 'model_placement': MAP},
+        ('work_copy_id', 'footprint', 'files', 'body')),
+    obj({'footprint': S, 'model': MAP, 'work_copy_id': S, 'work_copy_revision': S, 'next': S},
+        ('footprint', 'model', 'work_copy_id', 'work_copy_revision', 'next')),
+    SideEffect.EFFECTFUL, FAILURES)
+
 SELECT = CapabilityDefinition('select',
     'Find Similar on a board, without changing anything: every object of one kind that matches all '
     'the filters given, with its address (id) and properties, from one reading of the board per '
@@ -706,6 +724,7 @@ class KiCadAction(str, Enum):
     PART_FACTS = 'part_facts'
     CHANGE_ORDER = 'change_order'
     SAVE_LIBRARY = 'save_library'
+    SET_MODEL = 'set_model'
 
 
 # Each action keeps its own contract; the capability is one (D-074).
@@ -736,6 +755,7 @@ CONTRACTS = {
     KiCadAction.PART_FACTS: PART_FACTS,
     KiCadAction.CHANGE_ORDER: CHANGE_ORDER,
     KiCadAction.SAVE_LIBRARY: SAVE_LIBRARY,
+    KiCadAction.SET_MODEL: SET_MODEL,
 }
 # What changes nothing of Friedl's: reads, and edits of her own work copies.
 FREE_ACTIONS = tuple(item.value for item in (
@@ -744,14 +764,21 @@ FREE_ACTIONS = tuple(item.value for item in (
     KiCadAction.MAKE_HIERARCHICAL, KiCadAction.COPY_LIBRARY, KiCadAction.FETCH_DATASHEET,
     KiCadAction.RENDER, KiCadAction.OPEN_IN_KICAD, KiCadAction.INSPECT_SCHEMATIC, KiCadAction.TAKE_EDITS,
     KiCadAction.SELECT, KiCadAction.FIND_PART, KiCadAction.ADD_PART, KiCadAction.SWAP_PART,
-    KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.CHANGE_ORDER, KiCadAction.SAVE_LIBRARY))
+    KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.CHANGE_ORDER, KiCadAction.SAVE_LIBRARY,
+    KiCadAction.SET_MODEL))
 KICAD = 'kicad'
 FAILURES += ('board_unavailable', 'section_failed', 'section_too_large', 'document_unavailable',
              'page_failed')
 
+# One schema for every action's fields. A name two actions define differently (add_part's pins
+# and part_facts' pins; check_layout's footprint name and add_part's footprint spec) is left
+# open here and checked by its own action's contract in invoke: a plain update() let the last
+# definition win, and every add_part with pin types was refused (1 Dec: 14 hand-built edits).
 _FIELDS = {}
 for _definition in CONTRACTS.values():
-    _FIELDS.update(_definition.input_schema.properties)
+    for _name, _schema in _definition.input_schema.properties.items():
+        _FIELDS[_name] = (_schema if _FIELDS.get(_name, _schema) == _schema
+                          else StructuredSchema(ValueKind.ANY))
 
 DEFINITION = CapabilityDefinition(KICAD,
     "KiCad PCB or schematic: inspect the board, read the part's datasheet in the project's "
@@ -815,7 +842,8 @@ def build_kicad_executors(provider, call_id_source):
                KiCadAction.ADD_PASSIVE: provider.add_passive,
                KiCadAction.PART_FACTS: provider.part_facts,
                KiCadAction.CHANGE_ORDER: provider.change_order,
-               KiCadAction.SAVE_LIBRARY: provider.save_library}
+               KiCadAction.SAVE_LIBRARY: provider.save_library,
+               KiCadAction.SET_MODEL: provider.set_model}
 
     def invoke(arguments):
         code = 'arguments_unusable'

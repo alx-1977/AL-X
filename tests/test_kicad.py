@@ -480,6 +480,8 @@ class KiCadTests(unittest.TestCase):
         """2026-11-13: DRC run from inside a script, and a guessed pcbnew name, five times."""
         from alx.providers.kicad import script_hint
         self.assertIn('action check', script_hint('PermissionError: [Errno 1] Operation not permitted'))
+        # 1 Dec: a file outside the copy is not a DRC run.
+        self.assertIn('set_model', script_hint("PermissionError: [Errno 1] Operation not permitted: '/x/Parts-Inbox/a.stp'"))
         self.assertIn('set_field', script_hint("AttributeError: 'FOOTPRINT' object has no attribute 'GetFieldByName'"))
         self.assertEqual(script_hint('ValueError: mine'), '')
 

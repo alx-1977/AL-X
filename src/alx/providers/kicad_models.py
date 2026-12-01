@@ -52,6 +52,44 @@ def plain_boxes(step: bytes) -> bool:
     return curved is None and shells > 0 and faces == 6 * shells
 
 
+def _without_models(footprint: str) -> str:
+    """The footprint with every (model ...) entry removed, on one line or several: the
+    parentheses are counted, outside quoted strings (1 Dec: a one-line model was kept)."""
+    out, at = [], 0
+    for found in re.finditer(r'[ \t]*\(model\s', footprint):
+        if found.start() < at:
+            continue
+        depth, i, quoted = 0, footprint.index('(', found.start()), False
+        while i < len(footprint):
+            char = footprint[i]
+            if quoted:
+                if char == '\\':
+                    i += 1
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char == '(':
+                depth += 1
+            elif char == ')':
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        end = i + 1
+        if footprint[end:end + 1] == '\n':
+            end += 1
+        start = found.start()
+        if start > 0 and footprint[start - 1] != '\n':
+            # On the same line as something else: take only the entry.
+            start = footprint.index('(', found.start())
+            end = i + 1
+        out.append(footprint[at:start])
+        at = end
+    out.append(footprint[at:])
+    return ''.join(out)
+
+
 def with_model(footprint: str, path: str, offset=(0.0, 0.0, 0.0), rotate=(0.0, 0.0, 0.0)) -> str:
     """The footprint with one 3D model at path, placed; any model it had is replaced. Models are
     files in the library, named by path as the FireFli resistors and capacitors are: a model
@@ -61,7 +99,7 @@ def with_model(footprint: str, path: str, offset=(0.0, 0.0, 0.0), rotate=(0.0, 0
     block = ('\t(model "%s"\n\t\t(offset\n\t\t\t(xyz %s %s %s)\n\t\t)\n\t\t(scale\n\t\t\t(xyz 1 1 1)\n\t\t)\n'
              '\t\t(rotate\n\t\t\t(xyz %s %s %s)\n\t\t)\n\t)\n'
              % (path, *(n(v) for v in offset), *(n(v) for v in rotate)))
-    stripped = re.sub(r'\n\t\(model "(?:[^"\\]|\\.)*".*?\n\t\)', "", footprint, flags=re.S)
+    stripped = _without_models(footprint)
     end = stripped.rstrip().rindex(")")
     return stripped[:end].rstrip("\n") + "\n" + block + stripped[end:]
 
