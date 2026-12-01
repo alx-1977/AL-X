@@ -191,6 +191,8 @@ _ACTION_DEFINITIONS = (
         "footprint in its place, keeping reference, fields, side and schematic link, after "
         "naming it in footprints so the tool copies it in; refresh_models(b, 'LIBRARY/NAME') gives every "
         "placed copy of that footprint the library's 3D model (after set_model), nothing else changes; "
+        "match_designators(b, refs=None) gives designators the board's usual font and size (add_part and "
+        "replace_part do it for their part); "
         "footprints and symbols are found in his "
         "library tables, in KiCad's own libraries (power:GND, Device:R) and, for symbols, among those "
         "the project already uses (inspect_schematic lists them) (pads with no net come back as "
@@ -768,7 +770,7 @@ FREE_ACTIONS = tuple(item.value for item in (
     KiCadAction.RENDER, KiCadAction.OPEN_IN_KICAD, KiCadAction.INSPECT_SCHEMATIC, KiCadAction.TAKE_EDITS,
     KiCadAction.SELECT, KiCadAction.FIND_PART, KiCadAction.ADD_PART, KiCadAction.SWAP_PART,
     KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.CHANGE_ORDER, KiCadAction.SAVE_LIBRARY,
-    KiCadAction.SET_MODEL))
+    KiCadAction.SET_MODEL, KiCadAction.EXPORT))
 KICAD = 'kicad'
 FAILURES += ('board_unavailable', 'section_failed', 'section_too_large', 'document_unavailable',
              'page_failed')
@@ -792,8 +794,9 @@ DEFINITION = CapabilityDefinition(KICAD,
     'an approved copy to his project. action names which; its fields are listed per action '
     'below. A board job stops for his yes on the schematic, then on the placement, then on one '
     'change_order that writes it all back (D-085). '
-    'export, write_back, approve_step and confirm_layout_readings need his '
-    'approval of the exact call; every other action is free, save_library included. Each action below lists its fields and the ones it requires. ' + ' '.join(
+    'write_back, approve_step and confirm_layout_readings need his '
+    'approval of the exact call; every other action is free, save_library and export included '
+    '(an export goes into a new folder and never overwrites). Each action below lists its fields and the ones it requires. ' + ' '.join(
         f'[{name.value}] fields: {", ".join(definition.input_schema.properties) or "none"}; '
         f'required: {", ".join(definition.input_schema.required) or "none"}. {definition.purpose}'
         for name, definition in CONTRACTS.items()),

@@ -184,6 +184,29 @@ except (KeyError, ValueError) as error:
             self.assertIn("same True", done.stdout)
             self.assertIn("absent KeyError", done.stdout)
 
+    def test_new_and_odd_designators_take_the_boards_usual_style(self) -> None:
+        """1 Dec: six new parts kept the library's own designator text and went out in an export."""
+        script = """
+b = load()
+odd = part(b, "U7").Reference()
+odd.SetTextSize(_pcbnew.VECTOR2I(int(mm(1.1)), int(mm(1.1))))
+odd.SetBold(True)
+at = odd.GetPosition()
+print("fixed", match_designators(b))
+print("same", _designator_style(part(b, "U7")) == _designator_style(part(b, "U1")), odd.GetPosition() == at)
+print("again", match_designators(b))
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            board = Path(folder) / "board.kicad_pcb"
+            board.write_bytes((FIXTURES / "copper_board.kicad_pcb").read_bytes())
+            program = Path(folder) / "edit.py"
+            program.write_text(HELPERS + script_runner(script))
+            done = run(PYTHON, program, board)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            self.assertIn("fixed ['U7']", done.stdout)
+            self.assertIn("same True True", done.stdout)
+            self.assertIn("again []", done.stdout)
+
     def test_a_route_goes_round_a_keepout_between_aligned_ends(self) -> None:
         """Review of #247: the last straight run was checked against copper only and could cross a
         keep-out lying between two lined-up ends."""

@@ -289,7 +289,8 @@ class KiCadTests(unittest.TestCase):
         return self.success('check_kicad_board', project_dir=str(self.project))
 
     def test_one_kicad_capability_reads_freely_and_changes_with_approval(self):
-        """D-074: one capability; export and write_back change his project."""
+        """D-074: one capability; write_back changes his project. An export into a new folder
+        needs no yes (D-085, 1 Dec)."""
         from alx.contracts.capabilities import arguments_match
         registry = CapabilityRegistry(self.runtime.definitions)
         self.assertEqual([d.capability_id for d in registry.list_definitions()], ['kicad'])
@@ -306,10 +307,10 @@ class KiCadTests(unittest.TestCase):
         self.assertLessEqual(len(line['purpose']), 200)
         definition = DEFINITIONS[0]
         policy = self.runtime.policies['kicad']
-        for action in ('inspect', 'check', 'edit', 'read_reference', 'analyse_copper', 'simulate'):
+        for action in ('inspect', 'check', 'edit', 'read_reference', 'analyse_copper', 'simulate', 'export'):
             self.assertIs(definition.effect_for({'action': action}), SideEffect.NONE)
             self.assertTrue(arguments_match(policy.approval_exempt_when, {'action': action}))
-        for action in ('export', 'write_back'):
+        for action in ('write_back',):
             self.assertIs(definition.effect_for({'action': action}), SideEffect.EFFECTFUL)
             self.assertFalse(arguments_match(policy.approval_exempt_when, {'action': action}))
         live = (Path(__file__).parents[1] / 'src/alx/bootstrap/live_voice.py').read_text()

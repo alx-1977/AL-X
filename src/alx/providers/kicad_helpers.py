@@ -653,6 +653,46 @@ def _library_footprint(footprint):
     return made
 
 
+def _designator_style(item):
+    text = item.Reference()
+    return (text.GetFontName(), text.GetTextWidth(), text.GetTextHeight(), text.GetTextThickness(),
+            text.IsBold(), text.IsItalic())
+
+
+def _shown_designators(board):
+    return [item for item in board.GetFootprints() if item.GetReference().strip()
+            and item.Reference().IsVisible() and item.Reference().GetLayer() in (_pcbnew.F_SilkS, _pcbnew.B_SilkS)]
+
+
+def match_designators(board, refs=None):
+    """Give parts' silkscreen designators the board's usual font, size, thickness, bold and
+    italic; each keeps its own position, angle, side and mirroring. refs: those parts, or every
+    part that differs. Returns the references changed. 1 Dec: six new parts came in with the
+    library's own text and the export went out with them."""
+    from collections import Counter as _Counter
+    shown = _shown_designators(board)
+    if not shown:
+        return []
+    usual = _Counter(_designator_style(item) for item in shown).most_common(1)[0][0]
+    model = next(item for item in shown if _designator_style(item) == usual).Reference()
+    wanted = None if refs is None else set(refs)
+    changed = []
+    for item in shown:
+        if (wanted is not None and item.GetReference() not in wanted) or _designator_style(item) == usual:
+            continue
+        text = item.Reference()
+        mirrored, angle, at = text.IsMirrored(), text.GetTextAngle(), text.GetPosition()
+        across, down = text.GetHorizJustify(), text.GetVertJustify()
+        text.SetAttributes(model)
+        text.SetMirrored(mirrored)
+        text.SetTextAngle(angle)
+        text.SetHorizJustify(across)
+        text.SetVertJustify(down)
+        text.SetPosition(at)
+        changed.append(item.GetReference())
+    return sorted(changed)
+
+
 def add_part(board, ref, footprint, at, rotation=0, side="F", value=None, pin_nets=None):
     """Place a new part from a library footprint named in the edit's footprints.
 
@@ -674,6 +714,7 @@ def add_part(board, ref, footprint, at, rotation=0, side="F", value=None, pin_ne
     for item in new.Pads():
         if wanted.get(item.GetNumber()):
             item.SetNet(_net(board, wanted[item.GetNumber()]))
+    match_designators(board, [ref])
     return dict(describe(board, ref), unconnected=sorted({item.GetNumber() for item in new.Pads()
                                                          if not wanted.get(item.GetNumber())}))
 
@@ -720,6 +761,7 @@ def replace_part(board, ref, footprint, pin_nets=None):
         else:
             unconnected.append(item.GetNumber())
     board.Delete(old)
+    match_designators(board, [ref])
     return dict(describe(board, ref), unconnected=sorted(set(unconnected)))
 
 
@@ -1201,7 +1243,7 @@ def script_runner(script):
 NAMES = ("load", "save", "mm", "point", "xy", "layer", "part", "move_part", "rotate_part", "pad",
          "set_pad", "fields", "set_field", "describe", "tracks", "vias", "track_ends", "add_track", "add_via", "remove",
          "graphics", "set_graphic", "remove_graphic", "add_line",
-         "track_length", "teardrops", "replace_part", "add_part",
+         "track_length", "teardrops", "replace_part", "add_part", "match_designators",
          "zones", "zone_corners", "set_zone_corners",
          "copper_shapes", "set_copper_corners", "remove_copper", "add_copper", "add_taper",
          "footprints", "footprint", "save_footprint", "refill")

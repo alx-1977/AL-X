@@ -4356,12 +4356,23 @@ class KiCadProvider:
                 # The change order comes after his schematic and placement stops, never instead of them.
                 raise KiCadError('step_not_approved', {
                     'needs': 'schematic' if not ready(steps, 'schematic') else 'placement', 'steps': steps})
-            refusal = self._shown_refusal(root, meta, revision)
-            if refusal:
-                raise KiCadError('arguments_unusable', {'detail': refusal})
             source = Path(meta['source'])
             original_folder = source.parent if source.is_file() else source
             project = root / 'project'
+            # Before he sees it: every designator in the board's usual style (1 Dec: six new parts
+            # kept the library's own text and the export went out with them).
+            from alx.providers.kicad_eco import designator_mismatches
+            his_board, her_board = original_folder / meta['board'], project / meta['board']
+            if his_board.is_file() and her_board.is_file():
+                odd = designator_mismatches(his_board.read_text(), her_board.read_text())
+                if odd:
+                    raise KiCadError('arguments_unusable', {'detail': (
+                        'designators not in the board\'s usual style: %s. Fix them in an edit with '
+                        'match_designators(b, %r), show the copy again, then build the change order'
+                        % (', '.join(odd[:30]), odd[:30]))})
+            refusal = self._shown_refusal(root, meta, revision)
+            if refusal:
+                raise KiCadError('arguments_unusable', {'detail': refusal})
             changes = part_changes(parts_list(original_folder), parts_list(project), reasons)
             added = sorted({c['after']['part'] for c in changes
                             if c['change'] in ('added', 'replaced') and 'after' in c})

@@ -112,6 +112,25 @@ class Completeness(unittest.TestCase):
             self.assertTrue(found["complete"], found)
 
 
+def _board(*parts):
+    body = "".join(
+        '(footprint "L:F" (layer "F.Cu") (property "Reference" "%s" (at 0 0 0) (layer "F.SilkS") '
+        '(effects (font (face "Roboto SemiBold") (size %s %s) (thickness 0.254) (italic yes)))))\n' % (ref, size, size)
+        for ref, size in parts)
+    return "(kicad_pcb\n" + body + ")\n"
+
+
+class Designators(unittest.TestCase):
+    def test_a_new_part_must_carry_the_boards_usual_designator(self) -> None:
+        from alx.providers.kicad_eco import designator_mismatches
+        original = _board(("R1", "0.5"), ("R2", "0.5"), ("C9", "1.0"))
+        copy = _board(("R1", "0.5"), ("R2", "0.5"), ("C9", "1.0"), ("J4", "0.8"))
+        # C9 was already his own exception; J4 is new and differs.
+        self.assertEqual(designator_mismatches(original, copy), ["J4"])
+        self.assertEqual(designator_mismatches(original, _board(("R1", "0.5"), ("R2", "0.5"), ("C9", "1.0"),
+                                                                 ("J4", "0.5"))), [])
+
+
 class LibraryFirst(unittest.TestCase):
     def test_a_firefli_part_missing_from_the_library_is_not_passed_over(self) -> None:
         # Before 1 Dec 2026 a part the library lookup could not find was skipped unchecked.

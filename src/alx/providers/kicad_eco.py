@@ -68,6 +68,43 @@ def part_changes(before: dict[str, dict], after: dict[str, dict], reasons: dict 
     return changes
 
 
+def designator_styles(board_text: str) -> dict[str, tuple]:
+    """Each part's visible silkscreen designator style, by reference: (face, size, thickness, bold,
+    italic). Logos and hidden or off-silk references are left out."""
+    from alx.providers.kicad import sexpr
+    found = {}
+    for footprint in sexpr(board_text).named('footprint'):
+        for prop in footprint.named('property'):
+            if len(prop.children) < 3 or prop.children[1] != 'Reference' or not str(prop.children[2]).strip():
+                continue
+            layer = prop.named('layer')
+            if not layer or not str(layer[0].children[1]).endswith('SilkS'):
+                continue
+            if any(len(h.children) < 2 or h.children[1] == 'yes' for h in prop.named('hide')):
+                continue
+            effects = prop.named('effects')
+            font = effects[0].named('font') if effects else []
+            font = font[0] if font else None
+
+            def value(name, default=''):
+                items = font.named(name) if font is not None else []
+                return tuple(str(v) for v in items[0].children[1:]) if items else default
+            found[str(prop.children[2])] = (value('face'), value('size'), value('thickness'),
+                                            value('bold', ('no',)), value('italic', ('no',)))
+    return found
+
+
+def designator_mismatches(original_text: str, copy_text: str) -> list[str]:
+    """Parts whose designator on her copy is not in the board's usual style, unless his original
+    already had it that way (1 Dec: six new parts came in with the library's own text)."""
+    from collections import Counter
+    now, before = designator_styles(copy_text), designator_styles(original_text)
+    if not now:
+        return []
+    usual = Counter(now.values()).most_common(1)[0][0]
+    return sorted((ref for ref, style in now.items() if style != usual and before.get(ref) != style), key=_ref_key)
+
+
 def _model_present(footprint_text: str, library_root: Path) -> tuple[bool, str]:
     """Whether a footprint names a 3D model that exists: a file in the library or one embedded."""
     models = re.findall(r'\(model\s+"?([^"\s)]+)', footprint_text)
@@ -127,4 +164,4 @@ def completeness(fields: dict, footprint_text: str | None, library_root: Path,
     return {'complete': not missing, 'missing': missing, 'stock': stock}
 
 
-__all__ = ['completeness', 'jlc_stock', 'part_changes', 'parts_list']
+__all__ = ['completeness', 'designator_mismatches', 'designator_styles', 'jlc_stock', 'part_changes', 'parts_list']
