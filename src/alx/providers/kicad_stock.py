@@ -74,7 +74,9 @@ def _listed(data) -> list[dict]:
                     'stock': int(item.get('stockCount') or 0),
                     'library': str(item.get('componentLibraryType') or ''),
                     'package': str(item.get('componentSpecificationEn') or ''), 'loss': loss,
-                    'description': str(item.get('describe') or '')[:200]})
+                    'description': str(item.get('describe') or '')[:200],
+                    # JLC's own copy of the datasheet: a signed link, good for about 30 minutes.
+                    'datasheet': str(item.get('dataManualFileAccessIdUrl') or '')})
     return out
 
 

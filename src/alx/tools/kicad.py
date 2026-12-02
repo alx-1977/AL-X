@@ -375,8 +375,11 @@ FETCH_DATASHEET = CapabilityDefinition('fetch_datasheet',
     'cannot be found; tried lists every source and why it failed. A family number that is not one '
     'exact part (74LVC1G123) is refused with candidates in recovery: each part DigiKey lists with '
     'its maker, package and description; choose the exact part_number and call again. A FireFli '
-    'resistor, capacitor or inductor answers from its library part instead, unless need says what for.',
-    obj({'part_number': S, 'manufacturer': S, 'need': S}, ('part_number',)),
+    'resistor, capacitor or inductor answers from its library part instead, unless need says what for. '
+    'lcsc (its LCSC number, C…) takes JLC\'s own copy first: the second-source parts JLC stocks '
+    '(Shikues, TECH PUBLIC, JSMSEMI) are not at DigiKey; without it JLC is asked after DigiKey by exact '
+    'part number.',
+    obj({'part_number': S, 'manufacturer': S, 'need': S, 'lcsc': S}, ('part_number',)),
     obj({'path': S, 'source': S, 'url': S, 'tried': array(MAP), 'facts_held': MAP, 'passive': B,
          'library_part': S, 'fields': MAP, 'hint': S},
         ('path', 'source', 'url', 'tried')),

@@ -1779,9 +1779,11 @@ class KiCadProvider:
         client, nexar, digikey, fetcher = self.datasheet_sources()
         try:
             with client:
+                from alx.providers.kicad_stock import jlc_search
                 result = fetch_datasheet(arguments.get('part_number', ''), arguments.get('manufacturer') or '',
                                          self.datasheet_folder, client=client, nexar=nexar, digikey=digikey,
-                                         download=fetcher.fetch_pdf)
+                                         download=fetcher.fetch_pdf, lcsc=str(arguments.get('lcsc') or ''),
+                                         jlc_search=getattr(self, 'jlc_searcher', None) or jlc_search)
                 if held is not None:
                     result = dict(result, facts_held=held)
                 return result

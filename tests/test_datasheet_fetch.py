@@ -214,5 +214,27 @@ class FamilyNumberTests(unittest.TestCase):
                             download=lambda url: b"")
         self.assertEqual([c["part_number"] for c in raised.exception.candidates], ["BAT54WS-7-F"])
 
+class JlcCopyTests(unittest.TestCase):
+    def test_a_part_only_jlc_stocks_comes_from_jlcs_own_copy(self) -> None:
+        """2 Dec: SS24FL (Shikues), TPMEG2020EPK and the JSMSEMI 74LV1T34 are not at DigiKey."""
+        link = "https://jlc-prod-smt.oss-eu-central-1.aliyuncs.com/smtDataManualFile/1-C111630.pdf?sig=x"
+        stand = Stand([], files={link: PDF})
+        listings = [{"lcsc": "C111630", "mpn": "SS24FL", "datasheet": link},
+                    {"lcsc": "C999", "mpn": "SS24FL", "datasheet": "https://elsewhere/other.pdf"}]
+        searched = []
+
+        def search(keyword):
+            searched.append(keyword)
+            return listings
+        with tempfile.TemporaryDirectory() as folder:
+            result = fetch_datasheet("SS24FL", "Shikues", Path(folder), client=stand, nexar=[], digikey=None,
+                                     download=stand.download, lcsc="C111630", jlc_search=search)
+            self.assertEqual((result["source"], result["url"]), ("jlc", link))
+            self.assertEqual(searched, ["C111630"])
+            self.assertEqual(Path(result["path"]).read_bytes(), PDF)
+            with self.assertRaises(DatasheetError):
+                fetch_datasheet("SS26FL", "Shikues", Path(folder), client=stand, nexar=[], digikey=None,
+                                download=stand.download, lcsc="C5", jlc_search=search)
+
 if __name__ == "__main__":
     unittest.main()

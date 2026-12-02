@@ -177,9 +177,27 @@ def api_client():
     return httpx.Client(timeout=30, follow_redirects=False)
 
 
+def _jlc_links(search, part: str, lcsc: str, tried: list[dict[str, str]]) -> list[str]:
+    """JLC's own datasheet copy of the part, by its LCSC number or exact part number (2 Dec 2026:
+    the second-source parts JLC stocks, Shikues, TECH PUBLIC, JSMSEMI, are not at DigiKey)."""
+    if search is None:
+        return []
+    try:
+        found = search(lcsc or part)
+    except Exception as error:  # noqa: BLE001 - a failed search is a fact
+        tried.append({"source": "jlc", "url": "", "result": type(error).__name__})
+        return []
+    wanted = re.sub(r"[^a-z0-9]", "", part.lower())
+    links = [item["datasheet"] for item in found if item.get("datasheet") and (
+        (lcsc and item.get("lcsc") == lcsc) or (not lcsc and re.sub(r"[^a-z0-9]", "", str(item.get("mpn", "")).lower()) == wanted))]
+    if not links:
+        tried.append({"source": "jlc", "url": "", "result": "no JLC listing with a datasheet"})
+    return links[:1]
+
+
 def fetch_datasheet(part: str, manufacturer: str, folder: Path, *, client: Any,
                     nexar: list[tuple[str, str]], digikey: tuple[str, str] | None,
-                    download: Callable[[str], bytes]) -> dict[str, Any]:
+                    download: Callable[[str], bytes], lcsc: str = "", jlc_search=None) -> dict[str, Any]:
     """The part's datasheet as a PDF in `folder`, from the first source that gives one."""
     part = (part or "").strip()
     if not part or len(part) > 80:
@@ -202,8 +220,12 @@ def fetch_datasheet(part: str, manufacturer: str, folder: Path, *, client: Any,
     # paid plan is not an option (Friedl, 2026-11-13), so it is asked only
     # when DigiKey's link gives no PDF (Würth refuses automated downloads).
     candidates: list[dict] = []
-    sources = (("digikey", lambda: _digikey_links(client, digikey, part, manufacturer, tried, candidates)),
-               ("nexar", lambda: _nexar_links(client, nexar, part, manufacturer, tried)))
+    lcsc = (lcsc or "").strip()
+    jlc = ("jlc", lambda: _jlc_links(jlc_search, part, lcsc, tried))
+    digi = ("digikey", lambda: _digikey_links(client, digikey, part, manufacturer, tried, candidates))
+    # With an LCSC number JLC's copy is the exact part; Nexar's small allowance comes last.
+    sources = ((jlc, digi) if lcsc else (digi, jlc)) + (
+        ("nexar", lambda: _nexar_links(client, nexar, part, manufacturer, tried)),)
     for source, find in sources:
         links = find()
         for link in links:
