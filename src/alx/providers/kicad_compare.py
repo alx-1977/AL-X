@@ -123,8 +123,10 @@ def compare(original: Mapping, candidate: Mapping, *, passive: bool = False,
     if original.get('category') and candidate.get('category') and original['category'] != candidate['category']:
         raise CompareError('%s is a %s and %s a %s' % (original.get('part'), original['category'],
                                                       candidate.get('part'), candidate['category']))
+    # A tick is not a reason (2 Dec: same_function true for every drop-in): only {pin: why} counts.
+    same_function = same_function if isinstance(same_function, Mapping) else {}
     rows, differ, unknown = ([], [], []) if passive else _pins(
-        original.get('pins') or {}, candidate.get('pins') or {}, same_function or {})
+        original.get('pins') or {}, candidate.get('pins') or {}, same_function)
     if not passive and not (original.get('pins') and candidate.get('pins')):
         raise CompareError('pins not kept for %s: keep each part\'s pin table, with each pin\'s kind, with part_facts'
                            % ' and '.join(str(d.get('part', '?')) for d in (original, candidate) if not d.get('pins')))

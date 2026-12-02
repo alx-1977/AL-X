@@ -51,6 +51,7 @@ class Tiers(unittest.TestCase):
     def test_two_names_for_one_job_need_her_reason(self) -> None:
         renamed = dict(MCP2561, pins=dict(MCP2561["pins"], **{"3": {"name": "VCC", "kind": "supply"}}))
         self.assertEqual(compare(MCP2561, renamed)["tier"], "C")
+        self.assertEqual(compare(MCP2561, renamed, same_function=True)["tier"], "C")
         kept = compare(MCP2561, renamed, same_function={"3": "both the 5 V supply (p.1 of each)"})
         self.assertEqual(kept["tier"], "A")
         self.assertEqual(kept["pins"][2]["same_because"], "both the 5 V supply (p.1 of each)")
