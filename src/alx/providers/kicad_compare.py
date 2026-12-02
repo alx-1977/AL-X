@@ -112,8 +112,12 @@ def _pins(original: Mapping, candidate: Mapping, same_function: Mapping[str, str
     return rows, differ, unknown
 
 
+# Parts firmware talks to or depends on: whether the firmware sees any difference is asked.
+FIRMWARE_CATEGORIES = ('ic',)
+
+
 def compare(original: Mapping, candidate: Mapping, *, passive: bool = False,
-            same_function: Mapping[str, str] | None = None) -> dict:
+            same_function: Mapping[str, str] | None = None, firmware: Mapping | str | None = None) -> dict:
     """How close a candidate is to the original, from both parts' kept facts: tier, the pin
     table, every pin difference and every rating equal, better, worse or not given."""
     o_specs, c_specs = dict(original.get('specs') or {}), dict(candidate.get('specs') or {})
@@ -169,6 +173,19 @@ def compare(original: Mapping, candidate: Mapping, *, passive: bool = False,
                 entry['off'] = abs(b - a) / max(abs(a), 1e-12)
                 worse.append('%s: %s %s, the original %s' % (entry['spec'], b, entry['unit'], a))
         specs.append(entry)
+    # Friedl, 2 Dec 2026: "If a part is used that requires a firmware change, that needs to be a
+    # schematic level change ... We cannot have different FW versions for the same product type from
+    # one batch to another." Registers, IDs and defaults are in no pin or rating, so she says it.
+    if (original.get('category') or candidate.get('category')) in FIRMWARE_CATEGORIES:
+        said = firmware.get('firmware') if isinstance(firmware, Mapping) else firmware
+        why = str(firmware.get('why') or '') if isinstance(firmware, Mapping) else ''
+        if said not in ('same', 'differs'):
+            raise CompareError('an IC: say whether the firmware sees any difference (register map, device ID, '
+                               'defaults, timing it relies on), read from both datasheets: firmware "same" or '
+                               '"differs", with why')
+        if said == 'differs':
+            changed.append('firmware sees a difference%s: never a build swap, a schematic change only'
+                           % (' (%s)' % why[:200] if why else ''))
     tier = 'C' if differ or changed else ('B' if worse else 'A')
     return {'tier': tier, 'pins': rows, 'pin_differences': differ, 'must_match_differences': changed,
             'worse': worse, 'specs': specs,
@@ -183,5 +200,5 @@ def rank_key(result: Mapping, listing: Mapping | None = None):
             -int(listing.get('stock') or 0))
 
 
-__all__ = ['CATEGORIES', 'DIRECTIONS', 'KINDS', 'SPECS', 'CompareError', 'check_spec', 'compare', 'rank_key',
+__all__ = ['CATEGORIES', 'DIRECTIONS', 'FIRMWARE_CATEGORIES', 'KINDS', 'SPECS', 'CompareError', 'check_spec', 'compare', 'rank_key',
            'spec_key']

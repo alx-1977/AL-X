@@ -2841,7 +2841,8 @@ class KiCadProvider:
             given = substitutes.get(line['lcsc'], {})
             try:
                 result = self._closeness(first.get('mpn', ''), str(given.get('part') or info['mpn']),
-                                         symbol is not None and passive(symbol), plain(given.get('same_function') or {}))
+                                         symbol is not None and passive(symbol), plain(given.get('same_function') or {}),
+                                         {'firmware': given.get('firmware'), 'why': given.get('firmware_why')})
             except KiCadError as error:
                 return [error.recovery.get('detail', str(error))]
             pins[info['lcsc']] = [{'pin': r['pin'], 'original': r['original'], 'substitute': r['candidate'],
@@ -2875,7 +2876,7 @@ class KiCadProvider:
                 'summary': {'lines': len(placed), 'counts': counts, 'changed': changed[:60],
                             'pins': pins, 'undecided': undecided}}
 
-    def _closeness(self, original, candidate, is_passive=False, same_function=None):
+    def _closeness(self, original, candidate, is_passive=False, same_function=None, firmware=None):
         """How close a candidate is to the original part, from both parts' kept facts (1 Dec 2026)."""
         from alx.providers.kicad_compare import CompareError, compare
         from alx.providers.kicad_facts import find
@@ -2887,7 +2888,8 @@ class KiCadProvider:
                 'no facts kept for %s: read each datasheet on its own and keep its category, specs and pins '
                 '(with each pin\'s kind) with part_facts' % ' and '.join(missing))})
         try:
-            return compare(held[0][1], held[1][1], passive=is_passive, same_function=same_function or {})
+            return compare(held[0][1], held[1][1], passive=is_passive, same_function=same_function or {},
+                           firmware=firmware)
         except CompareError as error:
             raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
 
@@ -2912,7 +2914,8 @@ class KiCadProvider:
         for item in candidates[:12]:
             part = str(item['part']).strip()
             try:
-                result = self._closeness(original, part, is_passive, item.get('same_function') or {})
+                result = self._closeness(original, part, is_passive, item.get('same_function') or {},
+                                         {'firmware': item.get('firmware'), 'why': item.get('firmware_why')})
             except KiCadError as error:
                 refused.append({'part': part, 'why': (error.recovery or {}).get('detail', str(error))})
                 continue
@@ -2999,7 +3002,8 @@ class KiCadProvider:
             # Only a drop-in is kept: an alternative is used for a build without asking (1 Dec 2026).
             from alx.providers.kicad_facts import passive
             result = self._closeness(symbol['fields'].get('MPN') or symbol['symbol'], info['mpn'], passive(symbol),
-                                     plain(arguments.get('same_function') or {}))
+                                     plain(arguments.get('same_function') or {}),
+                                     {'firmware': arguments.get('firmware'), 'why': arguments.get('firmware_why')})
             if result['tier'] == 'C':
                 raise KiCadError('arguments_unusable', {'detail': 'not a drop-in, so never an alternative: %s' % (
                     '; '.join((result['pin_differences'] + result['must_match_differences'])[:6]))})

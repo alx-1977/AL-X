@@ -44,15 +44,26 @@ def fet(rds, channels=2, height=0.65, part="FET"):
 
 class Tiers(unittest.TestCase):
     def test_the_mcp2562_is_not_a_drop_in_for_the_mcp2561(self) -> None:
-        result = compare(MCP2561, MCP2562)
+        result = compare(MCP2561, MCP2562, firmware="same")
         self.assertEqual(result["tier"], "C")
         self.assertIn("pin 5: SPLIT (analog) on the original, VIO (io_supply)", result["pin_differences"][0])
 
+    def test_a_part_the_firmware_sees_differently_is_never_a_drop_in(self) -> None:
+        # Friedl, 2 Dec: no two firmware versions for one product (U1, MP2723 against MP2723A).
+        twin = dict(MCP2561, part="TWIN")
+        with self.assertRaises(CompareError):
+            compare(MCP2561, twin)
+        self.assertEqual(compare(MCP2561, twin, firmware="same")["tier"], "A")
+        differs = compare(MCP2561, twin, firmware={"firmware": "differs", "why": "OTG bit only on the A"})
+        self.assertEqual(differs["tier"], "C")
+        self.assertIn("OTG bit only on the A", differs["must_match_differences"][0])
+        self.assertEqual(compare(fet(9.6), fet(9.0))["tier"], "A")  # a transistor runs no firmware
+
     def test_two_names_for_one_job_need_her_reason(self) -> None:
         renamed = dict(MCP2561, pins=dict(MCP2561["pins"], **{"3": {"name": "VCC", "kind": "supply"}}))
-        self.assertEqual(compare(MCP2561, renamed)["tier"], "C")
-        self.assertEqual(compare(MCP2561, renamed, same_function=True)["tier"], "C")
-        kept = compare(MCP2561, renamed, same_function={"3": "both the 5 V supply (p.1 of each)"})
+        self.assertEqual(compare(MCP2561, renamed, firmware="same")["tier"], "C")
+        self.assertEqual(compare(MCP2561, renamed, same_function=True, firmware="same")["tier"], "C")
+        kept = compare(MCP2561, renamed, same_function={"3": "both the 5 V supply (p.1 of each)"}, firmware="same")
         self.assertEqual(kept["tier"], "A")
         self.assertEqual(kept["pins"][2]["same_because"], "both the 5 V supply (p.1 of each)")
 
@@ -146,14 +157,15 @@ class ThroughTheTool(unittest.TestCase):
                                                 "manufacturer": "Microchip", "stock": 500, "library": "extended",
                                                 "package": "SOIC-8", "loss": 2, "description": ""}
             found = provider.compare_parts({"original": "FireFli_ICs:MCP2561", "candidates": [
-                {"part": "MCP2562", "lcsc": "C1"}, {"part": "MCP2561FD", "lcsc": "C2"}, {"part": "NOPE"}]})
+                {"part": "MCP2562", "lcsc": "C1", "firmware": "same"}, {"part": "MCP2561FD", "lcsc": "C2", "firmware": "same"},
+                {"part": "NOPE"}]})
             self.assertEqual([(r["part"], r["tier"]) for r in found["ranked"]], [("MCP2561FD", "A"), ("MCP2562", "C")])
             self.assertEqual(found["not_compared"][0]["part"], "NOPE")
             copy = provider.copy_library({"library_dir": str(root)})["work_copy_id"]
             with self.assertRaises(KiCadError) as refused:
-                provider.add_alternative({"work_copy_id": copy, "part": "FireFli_ICs:MCP2561", "lcsc": "C1"})
+                provider.add_alternative({"work_copy_id": copy, "part": "FireFli_ICs:MCP2561", "lcsc": "C1", "firmware": "same"})
             self.assertIn("not a drop-in", refused.exception.recovery["detail"])
-            kept = provider.add_alternative({"work_copy_id": copy, "part": "FireFli_ICs:MCP2561", "lcsc": "C2"})
+            kept = provider.add_alternative({"work_copy_id": copy, "part": "FireFli_ICs:MCP2561", "lcsc": "C2", "firmware": "same"})
             self.assertEqual((kept["added"], kept["tier"]), (True, "A"))
 
 
@@ -181,11 +193,11 @@ class InABuild(unittest.TestCase):
                                                 "library": "extended", "package": "SOIC-8", "loss": 2, "description": ""}
             bom = '"Comment","Designator","Footprint","LCSC Part #","Quantity"\n"MCP2561","U1","SOIC8","C9","1"\n'
             meta = {"source": str(folder / "P0001"), "board": "b.kicad_pcb"}
-            wrong = provider._stock_plan(work, meta, bom, {"boards": 5, "substitutes": [{"for": "C9", "lcsc": "C1"}]})
+            wrong = provider._stock_plan(work, meta, bom, {"boards": 5, "substitutes": [{"for": "C9", "lcsc": "C1", "firmware": "same"}]})
             self.assertEqual(wrong["lines"][0]["source"], "short")
             self.assertIn("not a drop-in", wrong["undecided"][0])
             self.assertIn("pin 5: SPLIT (analog)", wrong["undecided"][0])
-            right = provider._stock_plan(work, meta, bom, {"boards": 5, "substitutes": [{"for": "C9", "lcsc": "C2"}]})
+            right = provider._stock_plan(work, meta, bom, {"boards": 5, "substitutes": [{"for": "C9", "lcsc": "C2", "firmware": "same"}]})
             self.assertEqual(right["lines"][0]["source"], "drop-in")
             self.assertIn("C2", right["pins"])
 

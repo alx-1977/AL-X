@@ -507,7 +507,8 @@ CHECK_STOCK = CapabilityDefinition('check_stock',
     'JLC\'s live assembly stock for every BOM line of a board work copy (work_copy_id) for boards boards, '
     'and the part each line would take in his order (1 Dec 2026): the primary part; else the alternative its '
     'FireFli library part lists; else a drop-in given in substitutes [{for: the primary LCSC number, lcsc, '
-    'reason, part (its part number when JLC writes it differently), same_function}], checked for stock (a '
+    'reason, part (its part number when JLC writes it differently), same_function, firmware and '
+    'firmware_why for an IC}], checked for stock (a '
     'JLC package named differently is a warning to show him) and with compare_parts: a tier C part is '
     'refused, a tier B part\'s weaker ratings go in the ECO; else '
     'leave_out (LCSC numbers or designators) leaves it unfitted. Gives counts, every line not taking its '
@@ -532,7 +533,10 @@ COMPARE_PARTS = CapabilityDefinition('compare_parts',
     '(or LIBRARY:NAME); candidates [{part, lcsc, same_function}], up to 12. From both parts\' kept facts '
     '(part_facts: category, specs, pins with kind): every pin number on both, of the same kind and name, '
     'unless same_function {pin: why} says two names do one job (VDD and VCC); each rating equal, better or '
-    'worse, a must-match rating (frequency, value) the same. Tier A: a drop-in, all equal or better. B: a '
+    'worse, a must-match rating (frequency, value) the same. For an IC each candidate also says firmware '
+    '"same" or "differs" (register map, device ID, defaults, timing the firmware relies on, from both '
+    'datasheets) with firmware_why; without it the IC is not compared, and "differs" is tier C: one '
+    'product never runs two firmware versions (Friedl, 2 Dec). Tier A: a drop-in, all equal or better. B: a '
     'drop-in with weaker ratings, each listed. C: not a drop-in: never a build swap, only a schematic '
     'change; say what differs and what it needs (hardware, firmware, nothing). Closest first: tier, fewest '
     'worse, least off, a JLC basic or preferred part, most stock. Changes nothing.',
@@ -547,7 +551,8 @@ ADD_ALTERNATIVE = CapabilityDefinition('add_alternative',
     'number and maker are read from JLC). Adds "Alt LCSC" (or "Alt 2 LCSC" ...) with its MPN and '
     'Manufacturer; then save_library, and the next order takes it before searching. Only a drop-in (tier A '
     'or B in compare_parts, same_function as there): a tier C part is refused.',
-    obj({'work_copy_id': S, 'part': S, 'lcsc': S, 'same_function': MAP}, ('work_copy_id', 'part', 'lcsc')),
+    obj({'work_copy_id': S, 'part': S, 'lcsc': S, 'same_function': MAP, 'firmware': S, 'firmware_why': S},
+        ('work_copy_id', 'part', 'lcsc')),
     obj({'part': S, 'lcsc': S, 'added': B, 'fields': S, 'tier': S, 'worse': array(S), 'mpn': S,
          'manufacturer': S, 'work_copy_id': S,
          'work_copy_revision': S, 'next': S}, ('part', 'lcsc', 'added', 'work_copy_id', 'next')),
