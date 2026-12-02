@@ -2807,7 +2807,7 @@ class KiCadProvider:
                 {'bom.csv': bom.encode(), 'positions.csv': positions.encode(),
                  stem + '_ECO.md': eco.encode(), stem + '_ECO.csv': eco_csv(stock['lines']).encode()})
 
-    def _stock_plan(self, root, meta, kicad_bom, arguments):
+    def _stock_plan(self, root, meta, kicad_bom, arguments, search=False):
         """Each BOM line of this copy and the part JLC places on it, in his order (1 Dec 2026):
         primary, the library part's alternatives, his approved drop-ins, else left out or short."""
         from alx.providers.kicad_eco import parts_list
@@ -2850,13 +2850,29 @@ class KiCadProvider:
             if result['tier'] == 'C':
                 return ['not a drop-in (a schematic change, never a build swap): %s'
                         % '; '.join((result['pin_differences'] + result['must_match_differences'])[:6])]
+            # 2 Dec: a weaker rating is judged against the circuit, with numbers, before a build takes it.
+            from alx.providers.kicad_compare import unexplained
+            missing = unexplained(result, plain(given.get('weaker_ok') or {}))
+            if missing:
+                return ['weaker or unknown ratings not judged against the circuit: %s. Read where %s sits on '
+                        'the schematic, work out what it needs of each, and give weaker_ok {rating: what the '
+                        'circuit needs, with numbers}' % ('; '.join(missing[:8]), ', '.join(line['refs'][:4]))]
             line.setdefault('worse', result['worse'])
+            line.setdefault('weaker_ok', ['%s: %s' % (k, v) for k, v in plain(given.get('weaker_ok') or {}).items()])
             return []
         lookup = getattr(self, 'jlc_lookup', None) or jlc_lookup
         try:
             placed = place(lines, boards, lookup, substitutes, leave_out, check)
         except StockError as error:
             raise KiCadError('unavailable', {'detail': str(error)}) from error
+        if search:
+            # 2 Dec: every short line comes with what JLC has like it, so she compares the field, not
+            # only the candidates she remembers.
+            from alx.providers.kicad_stock import candidates, jlc_search
+            searcher = getattr(self, 'jlc_searcher', None) or jlc_search
+            for entry in placed:
+                if entry['source'] == 'short' and entry.get('listing'):
+                    entry['candidates'] = candidates(entry['listing'], entry['need'], searcher)
         undecided = ['%s (%s)%s' % (', '.join(e['refs'][:8]), e['original'].get('lcsc'),
                                     ': ' + '; '.join(e['problems']) if e['problems'] else '')
                      for e in placed if e['source'] == 'short']
@@ -2865,7 +2881,8 @@ class KiCadProvider:
             counts[entry['source']] = counts.get(entry['source'], 0) + 1
         changed = [{'refs': e['refs'], 'source': e['source'], 'original': e['original'], 'placed': e['placed'],
                     'need': e['need'], 'tried': e['tried'], **({'problems': e['problems']} if e['problems'] else {}),
-                    **({'warnings': e['warnings']} if e.get('warnings') else {})}
+                    **({'warnings': e['warnings']} if e.get('warnings') else {}),
+                    **({'candidates': e['candidates']} if e.get('candidates') is not None else {})}
                    for e in placed if e['source'] != 'primary']
         header = {'Project': Path(meta['source']).name, 'Board': meta['board'],
                   'Work copy revision': self._revision(root, meta)[:16],
@@ -2953,7 +2970,8 @@ class KiCadProvider:
             self._run('sch', 'export', 'bom', '--fields', BOM_FIELDS, '--labels', BOM_LABELS,
                       '--group-by', BOM_GROUP, '--ref-range-delimiter', '', '--exclude-dnp',
                       '--output', work / 'bom.csv', schematic)
-            stock = self._stock_plan(root, meta, (work / 'bom.csv').read_text(encoding='utf-8-sig'), arguments)
+            stock = self._stock_plan(root, meta, (work / 'bom.csv').read_text(encoding='utf-8-sig'), arguments,
+                                     search=True)
         return dict(stock['summary'], work_copy_id=arguments['work_copy_id'], next=(
             'every line decided: export with assembly, boards and the same substitutes and leave_out'
             if not stock['undecided'] else
@@ -3007,6 +3025,14 @@ class KiCadProvider:
             if result['tier'] == 'C':
                 raise KiCadError('arguments_unusable', {'detail': 'not a drop-in, so never an alternative: %s' % (
                     '; '.join((result['pin_differences'] + result['must_match_differences'])[:6]))})
+            from alx.providers.kicad_compare import unexplained
+            missing = unexplained(result, plain(arguments.get('weaker_ok') or {}))
+            if missing:
+                # An alternative is used without asking, in any board that uses the part: its weaker
+                # ratings are judged for the circuits the part sits in.
+                raise KiCadError('arguments_unusable', {'detail': (
+                    'weaker or unknown ratings not judged: %s. Give weaker_ok {rating: what the circuits using '
+                    '%s need of it, with numbers}' % ('; '.join(missing[:8]), part))})
             prefix = next_alternative(symbol['fields'])
             path = project / 'symbols' / (symbol['library'] + '.kicad_sym')
             sym_file = path.read_text()

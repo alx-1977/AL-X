@@ -508,11 +508,17 @@ CHECK_STOCK = CapabilityDefinition('check_stock',
     'and the part each line would take in his order (1 Dec 2026): the primary part; else the alternative its '
     'FireFli library part lists; else a drop-in given in substitutes [{for: the primary LCSC number, lcsc, '
     'reason, part (its part number when JLC writes it differently), same_function, firmware and '
-    'firmware_why for an IC}], checked for stock (a '
+    'firmware_why for an IC, weaker_ok {rating: what the circuit needs of it, with numbers} for every '
+    'weaker or unknown rating}], checked for stock (a '
     'JLC package named differently is a warning to show him) and with compare_parts: a tier C part is '
     'refused, a tier B part\'s weaker ratings go in the ECO; else '
     'leave_out (LCSC numbers or designators) leaves it unfitted. Gives counts, every line not taking its '
-    'primary part, the pin tables and the undecided lines. Changes nothing.',
+    'primary part, the pin tables and the undecided lines. Each short line also comes with candidates: '
+    'what JLC has like it now (its part family, its value and size, its ratings) with stock for this '
+    'build, same kind first, then same package, each with the builds its stock covers. Compare the '
+    'closest of them, not only parts you remember (2 Dec: Friedl found a stocked L5 in 30 s). A weaker '
+    'rating is judged by you from the circuit (where the part sits, what it carries) before you propose '
+    'it: he should not have to read a datasheet or check your findings. Changes nothing.',
     obj({'work_copy_id': S, 'boards': I, 'substitutes': array(MAP), 'leave_out': array(S)},
         ('work_copy_id', 'boards')),
     obj({'lines': I, 'counts': MAP, 'changed': array(MAP), 'pins': MAP, 'undecided': array(S),
@@ -550,9 +556,10 @@ ADD_ALTERNATIVE = CapabilityDefinition('add_alternative',
     'copy_library work copy (work_copy_id): part LIBRARY:NAME, lcsc the drop-in\'s LCSC number (its part '
     'number and maker are read from JLC). Adds "Alt LCSC" (or "Alt 2 LCSC" ...) with its MPN and '
     'Manufacturer; then save_library, and the next order takes it before searching. Only a drop-in (tier A '
-    'or B in compare_parts, same_function as there): a tier C part is refused.',
-    obj({'work_copy_id': S, 'part': S, 'lcsc': S, 'same_function': MAP, 'firmware': S, 'firmware_why': S},
-        ('work_copy_id', 'part', 'lcsc')),
+    'or B in compare_parts, same_function as there): a tier C part is refused, and every weaker or unknown '
+    'rating needs weaker_ok {rating: what the circuits using the part need of it, with numbers}.',
+    obj({'work_copy_id': S, 'part': S, 'lcsc': S, 'same_function': MAP, 'firmware': S, 'firmware_why': S,
+         'weaker_ok': MAP}, ('work_copy_id', 'part', 'lcsc')),
     obj({'part': S, 'lcsc': S, 'added': B, 'fields': S, 'tier': S, 'worse': array(S), 'mpn': S,
          'manufacturer': S, 'work_copy_id': S,
          'work_copy_revision': S, 'next': S}, ('part', 'lcsc', 'added', 'work_copy_id', 'next')),

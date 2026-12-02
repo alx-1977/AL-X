@@ -146,7 +146,7 @@ def compare(original: Mapping, candidate: Mapping, *, passive: bool = False,
     for key, mine in o_specs.items():
         same = by_name.get(_key(mine.get('name')), [])
         theirs = c_specs.get(key) or (same[0] if len(same) == 1 else None)
-        entry = {'spec': mine['name'] + (' @ ' + mine['condition'] if mine.get('condition') else ''),
+        entry = {'name': mine['name'], 'spec': mine['name'] + (' @ ' + mine['condition'] if mine.get('condition') else ''),
                  'unit': mine.get('unit', ''), 'original': mine['value'],
                  'candidate': theirs['value'] if theirs else None}
         if theirs is not None and theirs.get('condition') and theirs.get('condition') != mine.get('condition'):
@@ -192,6 +192,15 @@ def compare(original: Mapping, candidate: Mapping, *, passive: bool = False,
             'distance': round(sum(e.get('off', 0) for e in specs) + sum(e['verdict'] == 'not given' for e in specs), 4)}
 
 
+def unexplained(result: Mapping, weaker_ok: Mapping | None) -> list[str]:
+    """The weaker or missing ratings she has not judged against the circuit (2 Dec 2026: Friedl,
+    "There is no point if I still have to go look at datasheets or double check her findings").
+    A judgement names the rating and says, with numbers, what the circuit needs of it."""
+    given = {_key(k): str(v or '') for k, v in (weaker_ok or {}).items()} if isinstance(weaker_ok, Mapping) else {}
+    return [e['spec'] for e in result.get('specs', ()) if e.get('verdict') in ('worse', 'not given')
+            and not re.search(r'\d', given.get(_key(e.get('name')), '') or given.get(_key(e['spec']), ''))]
+
+
 def rank_key(result: Mapping, listing: Mapping | None = None):
     """Closest first: tier, fewest worse ratings, least far off, a JLC basic or preferred part, most stock."""
     listing = listing or {}
@@ -200,5 +209,5 @@ def rank_key(result: Mapping, listing: Mapping | None = None):
             -int(listing.get('stock') or 0))
 
 
-__all__ = ['CATEGORIES', 'DIRECTIONS', 'FIRMWARE_CATEGORIES', 'KINDS', 'SPECS', 'CompareError', 'check_spec', 'compare', 'rank_key',
+__all__ = ['CATEGORIES', 'DIRECTIONS', 'FIRMWARE_CATEGORIES', 'KINDS', 'SPECS', 'CompareError', 'check_spec', 'compare', 'rank_key', 'unexplained',
            'spec_key']

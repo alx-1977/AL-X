@@ -202,5 +202,39 @@ class InABuild(unittest.TestCase):
             self.assertIn("C2", right["pins"])
 
 
+
+class JudgedAndSearched(unittest.TestCase):
+    def test_a_weaker_rating_needs_a_reason_from_the_circuit_with_numbers(self) -> None:
+        from alx.providers.kicad_compare import unexplained
+        weaker = compare(fet(9.6), fet(12.7, height=0.8))
+        self.assertEqual(sorted(unexplained(weaker, {})), ["height", "rds_on @ 2.5 V"])
+        self.assertEqual(unexplained(weaker, {"rds_on": "fine", "height": "fits"}), ["rds_on @ 2.5 V", "height"])
+        self.assertEqual(unexplained(weaker, {"rds_on": "Q1 carries 1 A: 12.7 mOhm drops 13 mV",
+                                              "height": "0.8 mm under a 3 mm lid"}), [])
+        self.assertEqual(unexplained(compare(fet(9.6), fet(9.0)), None), [])
+
+    def test_a_short_line_comes_with_what_jlc_has_like_it(self) -> None:
+        # 2 Dec: Friedl found a stocked 68 uH 10x10 for L5 in 30 s; she had re-checked old candidates.
+        from alx.providers.kicad_stock import candidates, search_words
+        l5 = {"lcsc": "C6827823", "mpn": "744066680", "package": "SMD,10x10mm", "type": "Power Inductors",
+              "description": "1.5A 1.5A 216mΩ 68uH ±30% SMD,10x10mm Power Inductors ROHS"}
+        self.assertEqual(search_words(l5), ["744066680", "68uH SMD,10x10mm", "1.5A SMD,10x10mm"])
+        crystal = {"type": "Crystals", "description": "10pF 27.12MHz 50Ω ±10ppm", "package": "SMD3225-4P"}
+        self.assertEqual(search_words(crystal), ["27.12MHz SMD3225-4P"])
+        self.assertEqual(search_words({"mpn": "74LV1T34GWH", "package": "TSSOP-5", "description": "1.6V~5.5V"})[0],
+                         "74LV1T34")
+
+        def item(code, stock, package="SMD,10x10mm", kind="Power Inductors"):
+            return {"lcsc": code, "mpn": code, "manufacturer": "M", "stock": stock, "package": package,
+                    "library": "expand", "description": "1.2A %s ±20%%" % value, "type": kind}
+        value = "68uH"
+        listed = [item("C5760300", 10), item("C5364067", 501), item("C1", 900, package="SMD,12x12mm"),
+                  item("C2", 5000, kind="Chip Resistor"), item("C3", 2), item("C6827823", 0)]
+        value = "270uH"
+        listed.append(item("C4", 9000))  # another value: not like it, whatever its family
+        found = candidates(l5, 5, lambda words: listed)
+        self.assertEqual([c["lcsc"] for c in found], ["C5364067", "C5760300", "C1"])
+        self.assertEqual((found[0]["builds"], found[0]["same_package"], found[2]["same_package"]), (100, True, False))
+
 if __name__ == "__main__":
     unittest.main()

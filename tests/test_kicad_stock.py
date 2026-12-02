@@ -112,8 +112,15 @@ class LibraryAlternatives(unittest.TestCase):
                      specs=[{"name": "vds", "value": 30 if part == "AO3400A" else 20, "unit": "V", "page": 2}])
             provider.jlc_lookup = lambda code: listing(code, 100, mpn="WSD2098DN23")
             copy = provider.copy_library({"library_dir": str(root)})["work_copy_id"]
+            # 2 Dec: a weaker rating is judged against the circuit, with numbers, or the part is refused.
+            for judged in ({}, {"vds": "fine"}):
+                with self.assertRaises(KiCadError) as refused:
+                    provider.add_alternative({"work_copy_id": copy, "part": "FireFli_Semiconductors:AO3400A",
+                                              "lcsc": "C148379", "weaker_ok": judged})
+                self.assertIn("vds", refused.exception.recovery["detail"])
+            ok = {"vds": "the switch sees at most 5 V, so 20 V leaves 4x margin"}
             done = provider.add_alternative({"work_copy_id": copy, "part": "FireFli_Semiconductors:AO3400A",
-                                             "lcsc": "C148379"})
+                                             "lcsc": "C148379", "weaker_ok": ok})
             self.assertEqual((done["added"], done["fields"], done["mpn"], done["tier"]), (True, "Alt", "WSD2098DN23", "B"))
             self.assertEqual(done["worse"], ["vds: 20 V, the original 30"])
             written = (settings.work_root / copy / "project" / "symbols" / "FireFli_Semiconductors.kicad_sym").read_text()
@@ -122,10 +129,10 @@ class LibraryAlternatives(unittest.TestCase):
             self.assertIn('(property "Alt MPN" "WSD2098DN23"', own)
             self.assertNotIn("Alt", written[written.index('(symbol "BSS138"'):])
             again = provider.add_alternative({"work_copy_id": copy, "part": "FireFli_Semiconductors:AO3400A",
-                                              "lcsc": "C148379"})
+                                              "lcsc": "C148379", "weaker_ok": ok})
             self.assertFalse(again["added"])
             second = provider.add_alternative({"work_copy_id": copy, "part": "FireFli_Semiconductors:AO3400A",
-                                               "lcsc": "C22396932"})
+                                               "lcsc": "C22396932", "weaker_ok": ok})
             self.assertEqual(second["fields"], "Alt 2")
             with self.assertRaises(KiCadError):
                 provider.add_alternative({"work_copy_id": copy, "part": "FireFli_Semiconductors:BSS999",

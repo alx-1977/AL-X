@@ -75,6 +75,7 @@ def _listed(data) -> list[dict]:
                     'library': str(item.get('componentLibraryType') or ''),
                     'package': str(item.get('componentSpecificationEn') or ''), 'loss': loss,
                     'description': str(item.get('describe') or '')[:200],
+                    'type': str(item.get('firstSortName') or item.get('componentTypeEn') or ''),
                     # JLC's own copy of the datasheet: a signed link, good for about 30 minutes.
                     'datasheet': str(item.get('dataManualFileAccessIdUrl') or '')})
     return out
@@ -159,6 +160,80 @@ def pin_table(original: Mapping[str, Mapping], substitute: Mapping[str, Mapping]
     return rows, odd
 
 
+_RATING = re.compile(r'^\d+(?:\.\d+)?(?:p|n|u|µ|m|k|M)?(H|F|Hz|Ω|V|A)$')
+
+
+def defining_value(original: Mapping) -> str:
+    """The value that makes the part what it is, by its kind: a crystal's frequency, an inductor's
+    inductance, a capacitor's capacitance, a resistor's resistance (2 Dec: Y1 was searched by its
+    10 pF load capacitance)."""
+    tokens = [w for w in str(original.get('description') or '').split() if _RATING.match(w)]
+    kind = str(original.get('type') or '').lower()
+    order = (('crystal', 'oscillator', 'resonator'), 'Hz'), (('inductor', 'choke', 'bead'), 'H'), \
+        (('capacitor',), 'F'), (('resistor', 'thermistor'), 'Ω')
+    units = [unit for words, unit in order if any(w in kind for w in words)] + ['Hz', 'H', 'F', 'Ω']
+    for unit in units:
+        found = [w for w in tokens if _RATING.match(w).group(1) == unit]
+        if found:
+            return found[0]
+    return ''
+
+
+def _same_value(value: str, description: str) -> bool:
+    norm = lambda s: s.replace('µ', 'u').casefold()  # noqa: E731
+    return norm(value) in [norm(w) for w in str(description).split()]
+
+
+def search_words(original: Mapping) -> list[str]:
+    """What to ask JLC for a part like this one (2 Dec 2026: Friedl found a stocked 68 uH 10x10 for
+    L5 in 30 s; she had only re-checked her old candidates): its part-number family, its defining
+    value with its size, and its main ratings."""
+    words = []
+    family = re.match(r'[A-Za-z]*\d+(?:[A-Za-z]+\d+)*', str(original.get('mpn') or ''))
+    if family and len(family.group(0)) >= 4:
+        words.append(family.group(0))
+    tokens = [w for w in str(original.get('description') or '').split() if _RATING.match(w)]
+    package = str(original.get('package') or '').strip()
+    by_unit: dict[str, list[str]] = {}
+    for token in tokens:
+        by_unit.setdefault(_RATING.match(token).group(1), []).append(token)
+    value = defining_value(original)
+    if value:
+        words.append(('%s %s' % (value, package)).strip())
+    ratings = ' '.join(by_unit.get(u, [''])[0] for u in ('A', 'V') if by_unit.get(u))
+    if ratings:
+        words.append(('%s %s' % (ratings, package)).strip())
+    return list(dict.fromkeys(words))
+
+
+def candidates(original: Mapping, need: int, search: Callable[[str], list[dict]], limit: int = 8) -> list[dict]:
+    """JLC parts like the original with stock for the build, same kind first then same package,
+    most stock first: what she compares before proposing a drop-in. Each says how many builds
+    of this size its stock covers."""
+    found: dict[str, dict] = {}
+    for words in search_words(original):
+        try:
+            listed = search(words)
+        except StockError:
+            continue
+        for item in listed:
+            if item['lcsc'] != original.get('lcsc') and item['stock'] >= need:
+                found.setdefault(item['lcsc'], item)
+    kind, package = str(original.get('type') or ''), str(original.get('package') or '')
+    value = defining_value(original)
+    family = (search_words({'mpn': original.get('mpn')}) or [''])[0]
+    if value:
+        # A part with another value is not like it, whatever its family (L5's search gave a 270 uH).
+        found = {k: i for k, i in found.items() if _same_value(value, i.get('description', ''))}
+    ranked = sorted(found.values(), key=lambda i: (bool(kind) and i.get('type') != kind,
+                                                   i.get('package') != package,
+                                                   bool(family) and family.casefold() not in str(i.get('mpn')).casefold(),
+                                                   -i['stock']))
+    return [dict({k: i.get(k) for k in ('lcsc', 'mpn', 'manufacturer', 'stock', 'package', 'library', 'description')},
+                 builds=i['stock'] // max(need, 1), same_package=i.get('package') == package)
+            for i in ranked if not kind or i.get('type') == kind][:limit]
+
+
 def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
           substitutes: Mapping[str, Mapping] | None = None, leave_out: Iterable[str] = (),
           substitute_check: Callable[[dict, dict], list[str]] | None = None) -> list[dict]:
@@ -190,6 +265,7 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
             entry['source'] = 'no LCSC'
             continue
         first = live.get(line['lcsc'])
+        entry['listing'] = first
         original['stock'] = first['stock'] if first else None
         original['package'] = first['package'] if first else ''
         candidates = [('primary', line['lcsc'], dict(original))]
@@ -233,7 +309,8 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
                 entry['need'] = enough
                 entry['source'] = 'drop-in'
                 entry['reason'] = str(sub.get('reason') or '').strip()[:300]
-                entry['warnings'] = entry['warnings'] + ['weaker: %s' % w for w in line.get('worse', ())]
+                entry['warnings'] = entry['warnings'] + ['weaker: %s' % w for w in line.get('worse', ())] + [
+                    'acceptable here: %s' % why for why in line.get('weaker_ok', ())]
             continue
         if line['lcsc'] in leave_out or (line['refs'] and set(line['refs']) <= leave_out):
             entry['source'] = 'not fitted'
@@ -324,5 +401,6 @@ def eco_csv(placed: list[dict]) -> str:
     return out.getvalue()
 
 
-__all__ = ['JLC_SEARCH', 'SPARE_MINIMUM', 'SPARE_PERCENT', 'StockError', 'alternatives', 'bom_rows', 'eco_csv',
+__all__ = ['JLC_SEARCH', 'SPARE_MINIMUM', 'SPARE_PERCENT', 'StockError', 'alternatives', 'bom_rows', 'candidates',
+           'eco_csv', 'search_words',
            'eco_markdown', 'jlc_lookup', 'jlc_search', 'needed', 'next_alternative', 'pin_table', 'place', 'placed_bom']
