@@ -134,11 +134,19 @@ def compare(original: Mapping, candidate: Mapping, *, passive: bool = False,
         raise CompareError('pin kind not kept for pin(s) %s: keep each pin\'s kind (%s) with part_facts'
                            % (', '.join(unknown[:20]), ', '.join(KINDS)))
     specs, worse, changed = [], [], []
+    # 2 Dec: each datasheet words a test condition its own way ("max IF 2A Tj 25C"), so a rating
+    # matches by name; the condition decides only between several of one name.
+    by_name: dict[str, list] = {}
+    for item in c_specs.values():
+        by_name.setdefault(_key(item.get('name')), []).append(item)
     for key, mine in o_specs.items():
-        theirs = c_specs.get(key)
+        same = by_name.get(_key(mine.get('name')), [])
+        theirs = c_specs.get(key) or (same[0] if len(same) == 1 else None)
         entry = {'spec': mine['name'] + (' @ ' + mine['condition'] if mine.get('condition') else ''),
                  'unit': mine.get('unit', ''), 'original': mine['value'],
                  'candidate': theirs['value'] if theirs else None}
+        if theirs is not None and theirs.get('condition') and theirs.get('condition') != mine.get('condition'):
+            entry['candidate_condition'] = theirs['condition']
         if theirs is None or theirs.get('unit', '') != mine.get('unit', ''):
             entry['verdict'] = 'not given'
             worse.append('%s not given for the candidate' % entry['spec'])

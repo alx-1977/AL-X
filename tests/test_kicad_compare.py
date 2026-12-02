@@ -67,6 +67,20 @@ class Tiers(unittest.TestCase):
         del unknown["specs"]["height"]
         self.assertEqual(compare(fet(9.6), unknown)["tier"], "B")
 
+    def test_a_rating_matches_by_name_whatever_each_datasheet_calls_its_condition(self) -> None:
+        # 2 Dec: B240AF-13 kept "vf @ max IF 2A Tj 25C"; the SS24FL's sheet words it otherwise.
+        diode = {"part": "B240AF-13", "category": "diode", "pins": pins((1, "K", "other"), (2, "A", "other")),
+                 "specs": {"vf@maxif2atj25c": {"name": "vf", "condition": "max IF 2A Tj 25C", "value": 0.5,
+                                               "unit": "V", "better": "lower"}}}
+        other = dict(diode, part="SS24FL", specs={"vf@if2a": {"name": "vf", "condition": "IF=2A", "value": 0.55,
+                                                            "unit": "V", "better": "lower"}})
+        result = compare(diode, other)
+        self.assertEqual((result["tier"], result["specs"][0]["verdict"]), ("B", "worse"))
+        self.assertEqual(result["specs"][0]["candidate_condition"], "IF=2A")
+        two = dict(other, specs=dict(other["specs"], **{"vf@if1a": {"name": "vf", "condition": "IF=1A", "value": 0.45,
+                                                                    "unit": "V", "better": "lower"}}))
+        self.assertEqual(compare(diode, two)["specs"][0]["verdict"], "not given")
+
     def test_closest_first(self) -> None:
         winsok, xfh = compare(fet(9.6), fet(13.5, height=1.0)), compare(fet(9.6), fet(12.7, height=0.8))
         ranked = sorted([(winsok, {"stock": 2458}), (xfh, {"stock": 2921})], key=lambda r: rank_key(*r))
