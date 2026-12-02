@@ -46,8 +46,8 @@ class ReferenceFileTests(unittest.TestCase):
         for offset in (-1, True, '5'):
             with self.subTest(offset=offset), self.assertRaisesRegex(ReferenceError, 'arguments_unusable'):
                 self.read(text, offset=offset)
-        with self.assertRaisesRegex(ReferenceError, 'arguments_unusable'):
-            self.read(self.home, offset=1)
+        # A folder pages from an offset too (2 Dec 2026); a picture still refuses one.
+        self.assertEqual(self.read(self.home, offset=1)['kind'], 'folder')
 
     def test_icloud_placeholder_and_text_folder_facts(self):
         cloud = self.home / 'Library/Mobile Documents/com~apple~CloudDocs'
@@ -126,3 +126,23 @@ class ReferenceFileTests(unittest.TestCase):
                 rest = self.read(pdf, offset=rest['next_offset'])
                 read += ''.join(p['text'] for p in rest['pages'])
         self.assertEqual(read, long_page + second)
+
+
+
+class LongFolders(unittest.TestCase):
+    setUp, read = ReferenceFileTests.setUp, ReferenceFileTests.read
+
+    def test_a_long_folder_is_sorted_paged_and_searched(self) -> None:
+        """2 Dec 2026: her datasheet folder holds 386 files; she saw only one unsorted page of it."""
+        folder = self.home / "Datasheets"
+        folder.mkdir()
+        for number in range(450):
+            (folder / ("part-%03d.pdf" % (449 - number))).write_bytes(b"%PDF-")
+        (folder / "MP2723AGQC-0000-P-1a2b3c4d5e.pdf").write_bytes(b"%PDF-")
+        first = self.read(folder)
+        self.assertEqual((first["total"], len(first["entries"]), first["next_offset"]), (451, 200, 200))
+        self.assertEqual(first["entries"][0]["name"], "MP2723AGQC-0000-P-1a2b3c4d5e.pdf")
+        last = self.read(folder, offset=400)
+        self.assertEqual((len(last["entries"]), last["truncated"], "next_offset" in last), (51, False, False))
+        found = self.read(folder, match="mp-2723")
+        self.assertEqual([e["name"] for e in found["entries"]], ["MP2723AGQC-0000-P-1a2b3c4d5e.pdf"])

@@ -74,7 +74,7 @@ REFERENCE = obj({'kind': S, 'path': S, 'text': S, 'truncated': B, 'entry': S,
     'pages': array(obj({'page': I, 'text': S, 'truncated': B})),
     'documents': array(S), 'streams': array(S), 'board_records_decoded': B,
     'entries': array(obj({'name': S, 'kind': S, 'bytes': I}, ('name',))),
-    'facts_held': MAP, 'hint': S}, ('kind',))
+    'facts_held': MAP, 'hint': S, 'total': I}, ('kind',))
 
 ENDPOINT = obj({'reference': S, 'pad': S, 'x_mm': N, 'y_mm': N, 'layer': S}, ())
 PORT = obj({'id': S, 'start': ENDPOINT, 'end': ENDPOINT})
@@ -276,14 +276,15 @@ _ACTION_DEFINITIONS = (
     CapabilityDefinition('read_reference_file',
         'Read bounded structured reference facts from an absolute or tilde-relative path '
         'under home, including iCloud Drive. Refuses credential paths and symlink escapes. '
-        'Folders list entries; images give dimensions; PDFs give per-page text; Altium '
+        'Folders list entries sorted by name, up to 200 at a time: offset pages on from next_offset, total '
+        'counts them, match keeps only names containing it (dashes and case ignored, e.g. match "MP2723"); images give dimensions; PDFs give per-page text; Altium '
         'projects give contents and OLE documents give stream names when board records '
         'cannot be decoded; text/Gerber/KiCad give bounded text; offset (characters, default 0) '
         'continues truncated text at offset plus the length already read; a PDF stops at a page cut short '
         'and gives next_offset to carry on from. Also reads retained '
         'KiCad edit evidence paths. Zip lists entries or reads '
         'one named entry. iCloud placeholders return not_downloaded. Does not interpret content.',
-        obj({'path': S, 'entry': S, 'offset': I}, ('path',)), REFERENCE, SideEffect.NONE, FAILURES),
+        obj({'path': S, 'entry': S, 'offset': I, 'match': S}, ('path',)), REFERENCE, SideEffect.NONE, FAILURES),
     CapabilityDefinition('write_back_kicad_board',
         'Write every changed KiCad design file (board, schematic, project, rules) of a board work copy back '
         'to his project in one go, once he said yes to its change order (D-085): change_order_id is the '

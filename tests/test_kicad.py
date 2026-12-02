@@ -2463,7 +2463,8 @@ Path(sys.argv[1]).with_suffix('.kicad_dru').write_text('(version 1)')
         self.assertGreater(offset, 24000)
         listed = self.success('read_reference_file', path=report['before_copy_path'])
         self.assertIn('test.kicad_pcb', [e['name'] for e in listed['entries']])
-        self.failure('arguments_unusable', 'read_reference_file', path=report['before_copy_path'], offset=1)
+        # A folder pages on from an offset (2 Dec 2026: 386 datasheets, one page of them seen).
+        self.assertEqual(self.success('read_reference_file', path=report['before_copy_path'], offset=1)['kind'], 'folder')
         # Elsewhere in AL/X storage nothing is readable, including the work copy itself.
         root = Path(report['full_diff_path']).parents[2]
         for path in (root / 'metadata.json', root / 'project' / 'test.kicad_pcb', root.parent):
