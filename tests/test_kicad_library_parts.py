@@ -181,6 +181,26 @@ class LibraryCopyTests(unittest.TestCase):
                                              "body": [2.0, 3.0]}, **wrong))
                 self.assertIn(says, refused.exception.recovery["detail"])
 
+    def test_a_standard_package_takes_kicads_own_model_without_parts_inbox(self) -> None:
+        """4 Dec 2026: R81's 2010 waited on a STEP in Parts-Inbox; KiCad's own model serves until
+        the maker's replaces it (Friedl: a library clean-up, never a stop)."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            shared = folder / "kicad"
+            (shared / "3dmodels" / "Resistor_SMD.3dshapes").mkdir(parents=True)
+            (shared / "3dmodels" / "Resistor_SMD.3dshapes" / "R_2010_5025Metric.step").write_bytes(
+                maker_step(2.0, 3.0, 0.5))
+            settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder / "designs")},
+                                                      folder / "storage")
+            provider = KiCadProvider(settings, lambda exe, args: None)
+            provider.kicad_shared = shared
+            self.assertEqual(provider._stock_model("R_2010_5025Metric.step").name, "R_2010_5025Metric.step")
+            self.assertIsNone(provider._stock_model("R_9999.step"))
+            self.assertIsNone(provider._stock_model("../x.step"))
+            with self.assertRaises(KiCadError) as refused:
+                provider._part_model("FireFli_Resistors", "X", {"body": [2.0, 3.0]}, "", None, "R_9999.step", None)
+            self.assertIn("KiCad's own model", refused.exception.recovery["detail"])
+
     @unittest.skipUnless(CLI.is_file(), "KiCad is not installed")
     def test_a_part_is_built_from_the_datasheet_and_kicad_reads_it(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

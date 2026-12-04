@@ -3534,21 +3534,36 @@ class KiCadProvider:
                                                     % (name, ', '.join(present[:30]) or 'nothing')})
         return package_files(source)
 
+    def _stock_model(self, model_file):
+        """KiCad's own STEP of a standard package, by its file name, or None."""
+        name = Path(str(model_file).strip()).name
+        if not name.lower().endswith(('.step', '.stp')):
+            return None
+        found = sorted((self.kicad_shared / '3dmodels').glob('*.3dshapes/' + name))
+        return found[0] if len(found) == 1 and found[0].is_file() and not found[0].is_symlink() else None
+
     def _part_model(self, stem, name, spec, footprint_text, package, model_file, placement):
         """The part's 3D body: the maker's STEP from the download, its size the datasheet's, placed
         on the footprint. No STEP, no part: a box drawn from the datasheet is not a model (Friedl,
         1 Dec 2026), and a part that goes on a board with one comes back later for the real one."""
         from alx.providers.kicad_models import model_placement, plain_boxes, step_extent, with_model
         path = '${FIREFLI_KICAD_LIB}/3dmodels/%s.3dshapes/%s.step' % (stem, name)
-        steps = (package or {}).get('model', {})
+        steps = dict((package or {}).get('model', {}))
+        # KiCad's own model of a standard package serves until the maker's STEP replaces it: a
+        # library clean-up, never a stop (Friedl, 4 Dec 2026: R81's 2010 waited on Parts-Inbox).
+        stock = self._stock_model(model_file) if model_file and Path(str(model_file)).name not in steps else None
+        if stock is not None:
+            steps[stock.name] = stock.read_bytes()
         if not (model_file or steps):
             raise KiCadError('arguments_unusable', {'detail': (
-                'no STEP model in the download: get the maker\'s STEP (the maker\'s product page, or SamacSys or '
-                'Ultra Librarian) into Parts-Inbox and give it in files; a box drawn from the datasheet size is '
-                'not a 3D model')})
+                'no STEP model in the download: give the maker\'s STEP in files (Parts-Inbox), or for a standard '
+                'package name KiCad\'s own model in model_file (e.g. R_2010_5025Metric.step, SOT-23.step); a box '
+                'drawn from the datasheet size is not a 3D model')})
         chosen = Path(str(model_file)).name if model_file else (next(iter(steps)) if len(steps) == 1 else None)
         if chosen not in steps:
-            raise KiCadError('arguments_unusable', {'detail': 'model_file is one of: %s' % ', '.join(steps)})
+            raise KiCadError('arguments_unusable', {'detail': 'model_file is one of: %s, or KiCad\'s own model of a '
+                                                    'standard package by its file name (e.g. R_2010_5025Metric.step)'
+                                                    % (', '.join(steps) or 'none in the download')})
         step = steps[chosen]
         if plain_boxes(step):
             raise KiCadError('arguments_unusable', {'detail': (
