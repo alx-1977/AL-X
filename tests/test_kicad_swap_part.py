@@ -362,3 +362,22 @@ class RealAddPassive(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CandidateSizes(unittest.TestCase):
+    def test_every_library_size_is_offered_however_the_package_is_written(self):
+        """P0026 rerun: 1206 was added to the library, find_part never offered a 1206 candidate."""
+        from alx.providers.kicad import KiCadProvider
+        provider = KiCadProvider.__new__(KiCadProvider)
+        seen = []
+        import alx.providers.kicad_passives as passives
+        original, dated = passives.jlc_candidates, passives.catalogue_date
+        passives.jlc_candidates = lambda cache, pf, size: seen.append(size) or []
+        passives.catalogue_date = lambda cache: "2026-12-04"
+        try:
+            provider._firefli_library = lambda: Path("/nonexistent")
+            for package in ("1206", "C_1206_3216Metric", "1206 (3216 metric)", "0402"):
+                provider._jlc_capacitors({"value": "100n", "package": package, "kind": "C"})
+        finally:
+            passives.jlc_candidates, passives.catalogue_date = original, dated
+        self.assertEqual(seen, ["1206", "1206", "1206", "0402"])

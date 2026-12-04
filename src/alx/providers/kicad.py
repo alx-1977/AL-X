@@ -1085,10 +1085,13 @@ class KiCadProvider:
         """JLC's capacitors for a value and chip size the library lacks, or None when the
         question is not one (no value, no size, or not a capacitor)."""
         from alx.providers.kicad_parts import value_of
-        from alx.providers.kicad_passives import CACHE, catalogue_date, jlc_candidates
+        from alx.providers.kicad_passives import CACHE, TAIYO_SIZE, catalogue_date, jlc_candidates
         kind = str(arguments.get('kind') or '').strip().casefold()
         farads = value_of(str(arguments.get('value') or ''))
-        size = re.search(r'\b(0402|0603|0805|1210|1812)\b', str(arguments.get('package') or ''))
+        # The sizes the library's capacitors come in, from the one table that knows them (P0026
+        # rerun: 1206 was added there and here was left out, so no 1206 candidate was ever offered).
+        sizes = '|'.join(sorted(set(TAIYO_SIZE.values())))
+        size = re.search(r'(?<!\d)(%s)(?!\d)' % sizes, str(arguments.get('package') or ''))
         if farads is None or size is None or kind not in ('', 'c', 'capacitor', 'capacitors'):
             return None
         if kind == '' and not re.search(r'(?i)[pnuµ]f?$', str(arguments.get('value')).strip()):

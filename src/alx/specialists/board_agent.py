@@ -55,6 +55,7 @@ FACTS_SAVES = ("pins", "notes", "aliases", "description", "index", "fits")
 MEASURES = ("erc_errors", "drc_errors", "parts_off_library")
 STALL_STOPS = ("call_limit", "time_limit")
 CALLS_LEFT_WARNING = 5
+REPORT_GRACE = 2
 # Actions whose work copy is a copy of the FireFli library, never the job's board copy (P0026
 # rerun: after copy_library the journal named the library copy as the job's copy, so the next
 # stretch was pointed at it and the stretch's check measured nothing).
@@ -617,6 +618,7 @@ class BoardJobAgent(MechanicalWorker):
         started = monotonic()
         calls: list[dict[str, Any]] = []
         returned: list[dict[str, Any]] = []
+        grace = 0
 
         def stopped(reason: str) -> dict[str, Any]:
             self._abandon()
@@ -637,7 +639,17 @@ class BoardJobAgent(MechanicalWorker):
                     journal["events"].append({"report": report})
                     return self._finish(job_id, journal, calls, {"status": report["status"], "report": report})
                 if len(calls) >= max_calls:
-                    return stopped("call_limit")
+                    # Out of calls, the stretch may still report, and nothing else: every other call is
+                    # refused, unrun, for up to REPORT_GRACE turns (P0026 rerun: told five calls ahead
+                    # to report, the agent called on and was cut off with no report three times).
+                    if presentation or grace >= REPORT_GRACE:
+                        return stopped("call_limit")
+                    grace += 1
+                    completion = self._complete(job_id, replace(request, tool_images=(), tool_result=json.dumps({
+                        "refused": "out_of_calls",
+                        "detail": "this stretch has used all its calls: only report_step is accepted now. Report "
+                                  "what is done, what is left and what is blocking it."})))
+                    continue
                 if monotonic() - started > self._max_seconds:
                     return stopped("time_limit")
                 tool_input = completion.tool_use.get("input") if isinstance(completion.tool_use.get("input"), Mapping) else {}

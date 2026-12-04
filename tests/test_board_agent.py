@@ -369,7 +369,7 @@ class BoardAgentTests(unittest.TestCase):
             return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
                 item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED, values))
         model = SessionModel([call({"action": "edit"}), call({"action": "copy_library"})]
-                             + [call({"action": "edit"})] * 12)
+                             + [call({"action": "edit"})] * 30)
         agent = BoardJobAgent(model, dispatch, (KICAD,), Path(self.folder.name))
         library_copy = "l" * 32
         board_dispatch = dispatch
@@ -421,6 +421,19 @@ class BoardAgentTests(unittest.TestCase):
         self.assertEqual([r.get("stretch_calls_left") for r in results[-6:]], [5, 4, 3, 2, 1, 0])
         # Out of calls, it still has its turn to report what blocks it.
         self.assertEqual(done["status"], "blocked")
+
+    def test_out_of_calls_only_the_report_is_accepted(self) -> None:
+        """P0026 rerun: warned, the agent kept calling and three stretches ended with no report."""
+        model = SessionModel([call({"action": "edit"})] * 3 + [call({"action": "edit"}), report("blocked", "schematic")])
+        done = self.agent(model).work(job_id=None, brief="Clean up.", message=None, max_calls=3)
+        self.assertEqual(done["status"], "blocked")
+        self.assertEqual(len(self.dispatched), 3)
+        self.assertEqual(json.loads(model.requests[-1].tool_result)["refused"], "out_of_calls")
+        # An agent that never reports is stopped after the grace turns.
+        model = SessionModel([call({"action": "edit"})] * 8)
+        stopped = self.agent(model).work(job_id=None, brief="Clean up.", message=None, max_calls=3)
+        self.assertEqual((stopped["status"], stopped["stop_reason"]), ("stopped", "call_limit"))
+        self.assertEqual(len(model.requests), 6)
 
     def test_saving_one_parts_facts_keeps_the_others_lookups(self) -> None:
         """P0026: every facts save threw away every other part's lookup, and each was asked again."""
