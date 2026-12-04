@@ -247,6 +247,7 @@ def adopt_root(project: Path, board_stem: str) -> dict[str, Any]:
     root_uuid = re.search(r'^\t\(uuid "([^"]+)"\)', root_text, re.M).group(1)
     blocks = _SHEET_BLOCK.findall(root_text)
     children, page = [], 2
+    used = {root_entry['filename']}
     new_root = root_text
     written: dict[str, str] = {}
     for block in blocks:
@@ -275,14 +276,20 @@ def adopt_root(project: Path, board_stem: str) -> dict[str, Any]:
                 converted.append(name)
         child = _without_sheet_instances(child)
         written[target] = child
+        used.add(source['filename'])
         children.append({'page': target, 'from': source['filename'], 'sheet_pins': len(pins),
                          'labels_made_hierarchical': len(set(converted)),
                          'pins_without_label': sorted(pins - set(converted))[:20]})
     new_root = new_root.replace('(path "/%s"' % root_entry['uuid'], '(path "/%s"' % root_uuid)
     new_root = re.sub(r'(\(sheet_instances\n\t\t\(path "/"\n\t\t\t\(page ")[^"]*', r'\g<1>1', new_root)
     root_file = board_stem + '.kicad_sch'
-    sources = {entry['filename'] for entry in top}
-    for name in sources:
+    # Every page must be the root or one of its children before anything is written or removed
+    # (PR #259 review: a page the root does not link to was deleted without a word).
+    unlinked = sorted(entry['filename'] for entry in top if entry['filename'] not in used)
+    if unlinked:
+        raise HierarchyError('import_needs_friedl', 'the root sheet does not link to %s: join it in the KiCad '
+                             'window first, or say it is not part of the design' % ', '.join(unlinked))
+    for name in used:
         if name not in written and name != root_file:
             (project / name).unlink()
     for name, body in written.items():

@@ -97,6 +97,22 @@ class Sheets(unittest.TestCase):
             self.assertEqual(pro["schematic"]["top_level_sheets"],
                              [{"filename": "board.kicad_sch", "name": "Root", "uuid": "aaaaaaaa-0000-0000-0000-000000000001"}])
 
+    def test_a_page_the_root_does_not_link_to_is_never_deleted(self):
+        """PR #259 review: a stand-alone page was removed from the copy without a word."""
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.project(folder)
+            (folder / "EXTRA.kicad_sch").write_text(_sheet("", "dddddddd-0000-0000-0000-000000000004"))
+            pro = json.loads((folder / "board.kicad_pro").read_text())
+            pro["schematic"]["top_level_sheets"].append(
+                {"filename": "EXTRA.kicad_sch", "name": "EXTRA", "uuid": "dddddddd-0000-0000-0000-000000000004"})
+            (folder / "board.kicad_pro").write_text(json.dumps(pro))
+            before = {path.name: path.read_text() for path in folder.iterdir()}
+            with self.assertRaises(HierarchyError) as refused:
+                adopt_root(folder, "board")
+            self.assertIn("EXTRA.kicad_sch", refused.exception.detail)
+            self.assertEqual({path.name: path.read_text() for path in folder.iterdir()}, before)
+
     def test_pages_side_by_side_need_the_kicad_window(self):
         """Procedure step 1: only KiCad's window joins pages with no root; never guessed at."""
         with tempfile.TemporaryDirectory() as name:
