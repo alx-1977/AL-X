@@ -22,6 +22,8 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "src"))
 sys.path.insert(0, str(REPOSITORY_ROOT / "tests"))
 
 from alx.providers import kicad_import as ki  # noqa: E402
+from alx.providers.kicad_hierarchy import HierarchyError, adopt_root  # noqa: E402
+from alx.providers.kicad_parts import value_of  # noqa: E402
 from alx.providers.kicad import _code_refusal  # noqa: E402
 from alx.providers.kicad_schematic_helpers import _GEOMETRY  # noqa: E402
 
@@ -44,10 +46,10 @@ class Values(unittest.TestCase):
     def test_drawing_values_are_read(self):
         for text, ohms in (("5k1", 5100), ("4R7", 4.7), ("10E", 10), ("0E", 0), ("100R", 100), ("2.2k", 2200),
                            ("1M", 1e6), ("0 Ω", 0), ("10 ohm", 10)):
-            self.assertAlmostEqual(ki.resistance(text), ohms, msg=text)
+            self.assertAlmostEqual(value_of(text), ohms, msg=text)
         for text, pf in (("100nF", 1e5), ("1uF", 1e6), ("4.7µF", 4.7e6), ("22p", 22), ("4u7", 4.7e6)):
-            self.assertAlmostEqual(ki.capacitance_pf(text), pf, msg=text)
-        self.assertIsNone(ki.resistance("ECA1VHG472"))
+            self.assertAlmostEqual(value_of(text) * 1e12, pf, msg=text)
+        self.assertIsNone(value_of("ECA1VHG472"))
         self.assertEqual(ki.size_of("lib:MY_0603", {}), "0603")
         self.assertEqual(ki.size_of("lib:CAPC1608X90N", {}), "0603")
         self.assertEqual(ki.size_of("lib:FP-RAD-TH-D_18", {}), None)
@@ -76,7 +78,7 @@ class Sheets(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             self.project(folder)
-            done = ki.repair_sheets(folder, "board")
+            done = adopt_root(folder, "board")
             self.assertTrue(done["repaired"])
             self.assertEqual(done["children"][0]["page"], "CAN.kicad_sch")
             self.assertEqual(done["children"][0]["from"], "board.kicad_sch")
@@ -100,28 +102,28 @@ class Sheets(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             self.project(folder, side_by_side=True)
-            with self.assertRaises(ki.ImportNeedsFriedl):
-                ki.repair_sheets(folder, "board")
+            with self.assertRaises(HierarchyError):
+                adopt_root(folder, "board")
             pro = json.loads((folder / "board.kicad_pro").read_text())
             pro["schematic"]["top_level_sheets"][1]["filename"] = "board.kicad_sch"
             (folder / "board.kicad_pro").write_text(json.dumps(pro))
-            with self.assertRaises(ki.ImportNeedsFriedl):
-                ki.repair_sheets(folder, "board")
+            with self.assertRaises(HierarchyError):
+                adopt_root(folder, "board")
 
 
 class Passives(unittest.TestCase):
     def library(self, folder):
         (folder / "catalogue").mkdir()
         with (folder / "catalogue" / "FireFli_Resistors.csv").open("w", newline="") as stream:
-            writer = csv.DictWriter(stream, ["MPN", "Resistance", "Tolerance", "Package"])
+            writer = csv.DictWriter(stream, ["Value", "MPN", "Resistance", "Tolerance", "Package"])
             writer.writeheader()
-            writer.writerow({"MPN": "RC0603FR-075K1L", "Resistance": "5.1kΩ", "Tolerance": "±1%", "Package": "0603 (1608 metric)"})
-            writer.writerow({"MPN": "RC0603JR-070RL", "Resistance": "0Ω (<50 mΩ)", "Tolerance": "jumper", "Package": "0603 (1608 metric)"})
+            writer.writerow({"Value": "5.1k", "MPN": "RC0603FR-075K1L", "Resistance": "5.1kΩ", "Tolerance": "±1%", "Package": "0603 (1608 metric)"})
+            writer.writerow({"Value": "0", "MPN": "RC0603JR-070RL", "Resistance": "0Ω (<50 mΩ)", "Tolerance": "jumper", "Package": "0603 (1608 metric)"})
         with (folder / "catalogue" / "FireFli_Capacitors.csv").open("w", newline="") as stream:
-            writer = csv.DictWriter(stream, ["MPN", "Capacitance", "Voltage", "Dielectric", "Package"])
+            writer = csv.DictWriter(stream, ["Value", "MPN", "Capacitance", "Voltage", "Dielectric", "Package"])
             writer.writeheader()
-            writer.writerow({"MPN": "UMK107B7104KAHT", "Capacitance": "100 nF", "Voltage": "50 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
-            writer.writerow({"MPN": "EMK107B7104KA", "Capacitance": "100 nF", "Voltage": "16 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
+            writer.writerow({"Value": "100n", "MPN": "UMK107B7104KAHT", "Capacitance": "100 nF", "Voltage": "50 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
+            writer.writerow({"Value": "100n", "MPN": "EMK107B7104KA", "Capacitance": "100 nF", "Voltage": "16 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
 
     def test_each_is_matched_by_value_and_size_or_says_why_not(self):
         with tempfile.TemporaryDirectory() as name:

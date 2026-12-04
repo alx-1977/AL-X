@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from alx.providers.kicad_library_parts import jlc_label
 
 # What a pin is, chosen from the datasheet. A supply for the logic level (VIO) is not the
 # chip's supply, and an analog output (SPLIT) is neither.
@@ -205,7 +206,7 @@ def rank_key(result: Mapping, listing: Mapping | None = None):
     """Closest first: tier, fewest worse ratings, least far off, a JLC basic or preferred part, most stock."""
     listing = listing or {}
     return (result['tier'], len(result['worse']), result['distance'],
-            0 if str(listing.get('library', '')).lower() in ('base', 'basic', 'preferred') else 1,
+            0 if jlc_label(listing.get('library')) in ('Basic', 'Preferred') else 1,
             -int(listing.get('stock') or 0))
 
 

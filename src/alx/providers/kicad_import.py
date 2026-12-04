@@ -23,52 +23,20 @@ What here has one correct answer is done here:
 """
 from __future__ import annotations
 
-import csv
 import json
 import re
 from pathlib import Path
 from typing import Any
 
+from alx.providers.kicad_library_parts import FIELDS, is_firefli, part_name, ref_order
+from alx.providers.kicad_parts import catalogue_rows, value_of
+from alx.providers.kicad_swap import placed_parts
+
 PASSIVE_PREFIXES = ('R', 'C')
-
-
-class ImportNeedsFriedl(Exception):
-    """The import cannot be repaired without the KiCad window (his step)."""
-
-    def __init__(self, detail: str) -> None:
-        super().__init__(detail)
-        self.detail = detail
 
 
 # ---------------------------------------------------------------- values
 
-def resistance(body: str) -> float | None:
-    """Ohms from a drawing's value: 5k1, 4R7, 10E, 0E, 100R, 2.2k, 1M, 0 Ω, 10 ohm. None if not one."""
-    value = str(body or '').strip().replace('Ω', '').replace('Ω', '').replace(' ', '')
-    value = re.sub(r'(?i)ohms?$', '', value)
-    match = re.fullmatch(r'(\d+)([RrEeKkMm])(\d+)', value)
-    if match:
-        scale = {'r': 1, 'e': 1, 'k': 1e3, 'm': 1e6}[match.group(2).lower()]
-        return float('%s.%s' % (match.group(1), match.group(3))) * scale
-    match = re.fullmatch(r'(\d+(?:\.\d+)?)([RrEeKkM]?)', value)
-    if match:
-        scale = {'': 1, 'r': 1, 'e': 1, 'k': 1e3, 'm': 1e6}[match.group(2).lower() if match.group(2) != 'M' else 'm']
-        return float(match.group(1)) * scale
-    return None
-
-
-def capacitance_pf(body: str) -> float | None:
-    """Picofarads from a drawing's value: 100nF, 1uF, 4.7µF, 22p, 10n, 4u7. None if not one."""
-    value = str(body or '').strip().replace('µ', 'u').replace('μ', 'u').replace(' ', '')
-    value = re.sub(r'(?i)f$', '', value)
-    scale = {'p': 1, 'n': 1e3, 'u': 1e6, 'm': 1e9}
-    match = re.fullmatch(r'(\d+)([pnum])(\d+)', value)
-    if match:
-        return float('%s.%s' % (match.group(1), match.group(3))) * scale[match.group(2)]
-    match = re.fullmatch(r'(\d+(?:\.\d+)?)([pnum])', value)
-    if match:
-        return float(match.group(1)) * scale[match.group(2)]
-    return None
 
 
 def volts(body: str) -> float | None:
@@ -99,113 +67,7 @@ def _size_in(body: str) -> str | None:
 
 # ---------------------------------------------------------------- sheets
 
-_SHEET_BLOCK = re.compile(r'^\t\(sheet\n.*?^\t\)\n', re.M | re.S)
-_LABEL_BLOCK = re.compile(r'^\t\(global_label "((?:[^"\\]|\\.)*)"\n.*?^\t\)\n', re.M | re.S)
-
-
-def repair_sheets(project: Path, board_stem: str) -> dict[str, Any]:
-    """Make an import's root sheet the project's root with its pages as children, in place.
-
-    Returns what was done. Raises ImportNeedsFriedl when the pages have no root sheet joining
-    them (side by side, the KiCad 10 same-file-name bug), or a link names a page that is not
-    there: those need the KiCad window (procedure step 1)."""
-    pro_path = project / (board_stem + '.kicad_pro')
-    pro = json.loads(pro_path.read_text())
-    top = (pro.get('schematic') or {}).get('top_level_sheets') or []
-    files = [entry.get('filename') for entry in top]
-    if len(set(files)) != len(files):
-        raise ImportNeedsFriedl('two top-level pages share one file name (KiCad 10 import bug): save each '
-                                'page with Save Current Sheet Copy As in the KiCad window first')
-    by_name = {entry.get('name'): entry for entry in top}
-    by_file = {entry.get('filename'): entry for entry in top}
-    roots = []
-    for entry in top:
-        body = (project / entry['filename']).read_text()
-        if _SHEET_BLOCK.search(body):
-            roots.append(entry)
-    if not roots:
-        if len(top) <= 1:
-            return {'repaired': False, 'reason': 'already one root sheet'}
-        raise ImportNeedsFriedl('the pages sit side by side with no root sheet joining them: KiCad joins '
-                                'them only in its window (procedure step 1)')
-    if len(roots) > 1:
-        raise ImportNeedsFriedl('more than one page holds sheet symbols: %s' % ', '.join(e['filename'] for e in roots))
-    root_entry = roots[0]
-    root_text = (project / root_entry['filename']).read_text()
-    root_uuid = re.search(r'^\t\(uuid "([^"]+)"\)', root_text, re.M).group(1)
-    blocks = _SHEET_BLOCK.findall(root_text)
-    children, page = [], 2
-    new_root = root_text
-    written: dict[str, str] = {}
-    for block in blocks:
-        sheet_uuid = re.search(r'^\t\t\(uuid "([^"]+)"', block, re.M).group(1)
-        link = re.search(r'\(property "Sheetfile" "((?:[^"\\]|\\.)*)"', block).group(1)
-        pins = set(re.findall(r'^\t\t\(pin "((?:[^"\\]|\\.)*)"', block, re.M))
-        target = re.sub(r'\.(?i:schdoc)$', '.kicad_sch', link)
-        stem = target[:-len('.kicad_sch')]
-        source = by_file.get(target) or by_name.get(stem)
-        if source is None:
-            raise ImportNeedsFriedl('the root links to %s, which the import did not save' % link)
-        if source is root_entry:
-            raise ImportNeedsFriedl('the root sheet links to itself (%s)' % link)
-        changed = block.replace('"Sheetfile" "%s"' % link, '"Sheetfile" "%s"' % target)
-        changed = re.sub(r'\(path "/"\n(\t+)\(page "[^"]*"\)',
-                         lambda m, n=page: '(path "/%s"\n%s(page "%d")' % (root_uuid, m.group(1), n), changed)
-        page += 1
-        new_root = new_root.replace(block, changed)
-        child = (project / source['filename']).read_text()
-        child = child.replace('(path "/%s"' % source['uuid'], '(path "/%s/%s"' % (root_uuid, sheet_uuid))
-        converted: list[str] = []
-
-        def hierarchical(match, pins=pins, converted=converted):
-            body, name = match.group(0), match.group(1)
-            if name not in pins:
-                return body
-            converted.append(name)
-            body = re.sub(r'^\t\t\(property "Intersheetrefs".*?^\t\t\)\n', '', body, flags=re.M | re.S)
-            return body.replace('\t(global_label', '\t(hierarchical_label', 1)
-        child = _LABEL_BLOCK.sub(hierarchical, child)
-        child = re.sub(r'\n\t\(sheet_instances\n.*?^\t\)\n', '\n', child, flags=re.M | re.S)
-        written[target] = child
-        children.append({'page': target, 'from': source['filename'], 'sheet_pins': len(pins),
-                         'labels_made_hierarchical': len(set(converted)),
-                         'pins_without_label': sorted(pins - set(converted))[:20]})
-    new_root = new_root.replace('(path "/%s"' % root_entry['uuid'], '(path "/%s"' % root_uuid)
-    new_root = re.sub(r'(\(sheet_instances\n\t\t\(path "/"\n\t\t\t\(page ")[^"]*', r'\g<1>1', new_root)
-    root_file = board_stem + '.kicad_sch'
-    sources = {entry['filename'] for entry in top}
-    for name in sources:
-        if name not in written and name != root_file:
-            (project / name).unlink()
-    for name, body in written.items():
-        (project / name).write_text(body)
-    (project / root_file).write_text(new_root)
-    pro['schematic']['top_level_sheets'] = [{'filename': root_file, 'name': 'Root', 'uuid': root_uuid}]
-    pro_path.write_text(json.dumps(pro, indent=2))
-    return {'repaired': True, 'root': root_file, 'was': root_entry['filename'], 'children': children}
-
-
 # ---------------------------------------------------------------- parts
-
-def _placed_parts(project: Path) -> dict[str, dict[str, Any]]:
-    """Each placed part by reference: library ID, fields and whether it is fitted."""
-    from alx.providers.kicad import sexpr
-    parts: dict[str, dict[str, Any]] = {}
-    for sheet in sorted(project.glob('*.kicad_sch')):
-        root = sexpr(sheet.read_text(errors='replace'))
-        for symbol in root.named('symbol'):
-            lib_id = [str(n.children[1]) for n in symbol.named('lib_id') if len(n.children) > 1]
-            fields: dict[str, str] = {}
-            for node in symbol.named('property'):
-                if len(node.children) > 2:
-                    fields.setdefault(str(node.children[1]), str(node.children[2]))
-            ref = fields.get('Reference', '')
-            if not lib_id or not ref or ref.startswith('#'):
-                continue
-            dnp = any(len(n.children) > 1 and str(n.children[1]) == 'yes' for n in symbol.named('dnp'))
-            parts.setdefault(ref, {'ref': ref, 'lib_id': lib_id[0], 'fields': fields, 'dnp': dnp,
-                                   'sheet': sheet.name})
-    return parts
 
 
 def _value(fields: dict[str, str]) -> str:
@@ -218,8 +80,8 @@ def _value(fields: dict[str, str]) -> str:
 def parts_off_library(project: Path) -> list[dict[str, Any]]:
     """Every placed part that is not a FireFli library part: what it is and what it is drawn on."""
     out = []
-    for ref, part in sorted(_placed_parts(project).items(), key=lambda item: _ref_key(item[0])):
-        if part['lib_id'].startswith('FireFli_') or part['lib_id'].startswith('power:'):
+    for ref, part in sorted(placed_parts(project).items(), key=lambda item: ref_order(item[0])):
+        if is_firefli(part['lib_id']) or part['lib_id'].startswith('power:'):
             continue
         fields = part['fields']
         out.append({'ref': ref, 'lib_id': part['lib_id'], 'value': _value(fields),
@@ -227,11 +89,6 @@ def parts_off_library(project: Path) -> list[dict[str, Any]]:
                     'chip_passive': _chip_passive(ref, fields) is not None})
     return out
 
-
-def _ref_key(ref: str):
-    match = re.fullmatch(r'([A-Za-z_]*)(\d*)(.*)', ref)
-    prefix, number, rest = match.groups() if match else (ref, '', '')
-    return (prefix, int(number) if number else -1, rest)
 
 
 def _chip_passive(ref: str, fields: dict[str, str]) -> tuple[str, float, str] | None:
@@ -243,7 +100,9 @@ def _chip_passive(ref: str, fields: dict[str, str]) -> tuple[str, float, str] | 
         return None
     size = size_of(fields.get('Footprint', ''), fields)
     value = _value(fields)
-    amount = resistance(value) if kind == 'R' else capacitance_pf(value)
+    amount = value_of(value)
+    if amount is not None and kind == 'C':
+        amount *= 1e12   # in pF
     if size is None or amount is None:
         return None
     return kind, amount, size
@@ -277,11 +136,6 @@ def _tolerance(fields: dict[str, str]) -> float | None:
     return None
 
 
-def _catalogue(library: Path, name: str) -> list[dict[str, str]]:
-    path = library / 'catalogue' / (name + '.csv')
-    with path.open(newline='') as stream:
-        return list(csv.DictReader(stream))
-
 
 def _number(body: str) -> float | None:
     match = re.match(r'\s*(\d+(?:\.\d+)?)', str(body or ''))
@@ -295,12 +149,12 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
     unmatched: groups with nothing in the library that meets what the drawing asks, saying what is
     missing; a capacitor with no rated voltage on the drawing is matched only when the library
     has one part of that value and size (otherwise the rail decides, which is AL/X's to judge)."""
-    resistors = _catalogue(library, 'FireFli_Resistors')
-    capacitors = _catalogue(library, 'FireFli_Capacitors')
+    resistors = catalogue_rows(library, 'FireFli_Resistors')
+    capacitors = catalogue_rows(library, 'FireFli_Capacitors')
     groups: dict[tuple, list[str]] = {}
     asks: dict[tuple, dict[str, Any]] = {}
-    for ref, part in _placed_parts(project).items():
-        if part['lib_id'].startswith('FireFli_'):
+    for ref, part in placed_parts(project).items():
+        if is_firefli(part['lib_id']):
             continue
         found = _chip_passive(ref, part['fields'])
         if found is None:
@@ -313,7 +167,7 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
     swaps, unmatched = [], []
     for key, refs in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1], item[0][2])):
         kind, amount, size, rated, dielectric, tolerance = key
-        refs = sorted(refs, key=_ref_key)
+        refs = sorted(refs, key=ref_order)
         asked = dict(asks[key], refs=refs)
         if rated is not None:
             asked['voltage'] = '%g V' % rated
@@ -322,17 +176,16 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
         if tolerance is not None:
             asked['tolerance'] = '%g %%' % tolerance
         if kind == 'R':
-            fits = [row for row in resistors if row['Package'].startswith(size) and _row_ohms(row) is not None
-                    and abs(_row_ohms(row) - amount) <= 1e-9 * max(amount, 1)]
+            fits = [row for row in resistors if row['Package'].startswith(size) and value_of(row['Value']) is not None
+                    and abs(value_of(row['Value']) - amount) <= 1e-9 * max(amount, 1)]
             if tolerance is not None:
                 fits = [row for row in fits if (_number(row['Tolerance'].lstrip('±')) or 100) <= tolerance]
             # A thick-film part where the drawing asks no better than 1 %: the precision series only
             # where it asks for one (P0005's rule).
             fits.sort(key=lambda row: (_number(row['Tolerance'].lstrip('±')) or 100) < 1)
         else:
-            fits = [row for row in capacitors if row['Package'].startswith(size)
-                    and capacitance_pf(row['Capacitance']) is not None
-                    and abs(capacitance_pf(row['Capacitance']) - amount) <= 1e-6 * amount]
+            fits = [row for row in capacitors if row['Package'].startswith(size) and value_of(row['Value']) is not None
+                    and abs(value_of(row['Value']) * 1e12 - amount) <= 1e-6 * amount]
             if rated is not None:
                 fits = [row for row in fits if (_number(row['Voltage']) or 0) >= rated]
             if dielectric == 'C0G':
@@ -363,11 +216,6 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
             'counted': sum(len(refs) for refs in groups.values())}
 
 
-def _row_ohms(row: dict[str, str]) -> float | None:
-    """A catalogue row's resistance: its first word ("0Ω (<50 mΩ)" is a 0 ohm jumper)."""
-    words = row.get('Resistance', '').split()
-    return resistance(words[0]) if words else None
-
 
 def _symbol_of(row: dict[str, str], kind: str) -> str:
     """The library symbol of a catalogue row: the FireFli library and the part number."""
@@ -385,11 +233,11 @@ def option_parts(project: Path, board_text: str) -> list[dict[str, Any]]:
         if item.get('kind') == 'pad' and item.get('ref'):
             pads.setdefault(item['ref'], {})[str(item.get('number', ''))] = item.get('net') or ''
     out = []
-    for ref, part in sorted(_placed_parts(project).items(), key=lambda item: _ref_key(item[0])):
+    for ref, part in sorted(placed_parts(project).items(), key=lambda item: ref_order(item[0])):
         prefix = re.match(r'[A-Za-z]+', ref)
         prefix = prefix.group(0) if prefix else ''
         value = _value(part['fields'])
-        link = (prefix == 'R' and resistance(value) == 0) or prefix in ('JP', 'SJ', 'J0')
+        link = (prefix == 'R' and value_of(value) == 0) or prefix in ('JP', 'SJ', 'J0')
         if not link:
             continue
         nets = sorted({net for net in pads.get(ref, {}).values() if net})
@@ -401,85 +249,29 @@ def option_parts(project: Path, board_text: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- parts taken from the import
 
 # Fields a FireFli part carries (convert/extract.py): the symbol keeps these and the three below.
-KEEP_FIELDS = ('Reference', 'Value', 'Footprint', 'Datasheet', 'Description')
-EXTRA_FIELDS = ('Manufacturer', 'MPN', 'LCSC')
+# A FireFli symbol keeps the first five of the library's fields from the drawing and adds the
+# other three after its description.
+KEEP_FIELDS, EXTRA_FIELDS = FIELDS[:5], FIELDS[5:]
 PART_DATA = ('library', 'mpn', 'manufacturer', 'description', 'datasheet', 'lcsc')
 # Altium mechanical layers arrive as User.N, numbered differently per design: in a library
 # footprint they are fabrication drawing.
 USER_LAYER = re.compile(r'\(layer "User\.\d+"\)')
 
 
-def _block_end(body: str, start: int) -> int:
-    depth, i, quoted = 0, start, False
-    while i < len(body):
-        c = body[i]
-        if quoted:
-            if c == '\\':
-                i += 1
-            elif c == '"':
-                quoted = False
-        elif c == '"':
-            quoted = True
-        elif c == '(':
-            depth += 1
-        elif c == ')':
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    raise ValueError('unbalanced block')
-
-
-def _string_end(body: str, i: int) -> int:
-    i += 1
-    while body[i] != '"':
-        i += 2 if body[i] == '\\' else 1
-    return i + 1
-
-
-def _children(body: str, start: int) -> list[tuple[int, int]]:
-    out, i, end = [], start + 1, _block_end(body, start)
-    while i < end - 1:
-        if body[i] == '(':
-            j = _block_end(body, i)
-            out.append((i, j))
-            i = j
-        elif body[i] == '"':
-            i = _string_end(body, i)
-        else:
-            i += 1
-    return out
-
-
-def _head(body: str, start: int) -> str:
-    j = start + 1
-    while body[j] not in ' \n\t()':
-        j += 1
-    return body[start + 1:j]
-
-
-def _first_string(body: str, start: int) -> str:
-    i = body.index('"', start)
-    return body[i + 1:_string_end(body, i) - 1]
-
-
 def _esc(body: str) -> str:
-    return str(body).replace('\\', '\\\\').replace('"', '\\"')
-
-
-def part_name(mpn: str) -> str:
-    """A library part's name from its part number (convert/extract.py: / , \\ and spaces to _)."""
-    return re.sub(r'[/,\\ ]', '_', mpn.strip())
+    return json.dumps(str(body), ensure_ascii=False)[1:-1]
 
 
 def _with_fields(block: str, data: dict[str, str], indent: str) -> str:
     """A library symbol with only FireFli's fields, their values from data."""
+    from alx.providers.kicad import sexpr
+    node = sexpr(block)
     out, pos = [], 0
-    for start, end in [(a, b) for a, b in _children(block, 0) if _head(block, a) == 'property']:
-        name = _first_string(block, start)
-        out.append(block[pos:start])
+    for item in node.named('property'):
+        name = str(item.children[1]) if len(item.children) > 1 else ''
+        out.append(block[pos:item.start])
         if name in KEEP_FIELDS:
-            piece = block[start:end]
+            piece = block[item.start:item.end]
             if name != 'Reference':
                 match = re.match(r'(\(property "(?:[^"\\]|\\.)*" )"(?:[^"\\]|\\.)*"', piece)
                 piece = match.group(1) + '"%s"' % _esc(data[name]) + piece[match.end():]
@@ -490,7 +282,7 @@ def _with_fields(block: str, data: dict[str, str], indent: str) -> str:
                                % (indent, extra, _esc(data[extra]), indent, indent, indent, indent))
         else:
             out[-1] = out[-1].rstrip(' \t\n')
-        pos = end
+        pos = item.end
     out.append(block[pos:])
     return ''.join(out)
 
@@ -498,43 +290,36 @@ def _with_fields(block: str, data: dict[str, str], indent: str) -> str:
 def import_symbol(project: Path, ref: str, name: str, data: dict[str, str]) -> str:
     """The FireFli library symbol for a part as the import drew it: its cached drawing renamed after
     the part number, with only FireFli's fields (convert/extract.py, made a function)."""
-    for sheet in sorted(project.glob('*.kicad_sch')):
-        body = sheet.read_text(encoding='utf-8')
-        root = body.index('(kicad_sch')
-        for start, end in _children(body, root):
-            if _head(body, start) != 'symbol':
-                continue
-            block = body[start:end]
-            if not re.search(r'\(property "Reference" "%s"' % re.escape(ref), block):
-                continue
-            key = (re.search(r'\(lib_name "([^"]+)"', block) or re.search(r'\(lib_id "([^"]+)"', block)).group(1)
-            cache_at = body.index('(lib_symbols')
-            cache = {_first_string(body, a): body[a:b] for a, b in _children(body, cache_at)
-                     if _head(body, a) == 'symbol'}
-            if key not in cache:
-                raise ValueError('%s: its drawing %s is not in the sheet\'s symbol cache' % (ref, key))
-            drawing = cache[key]
-            base = key.split(':')[-1]
-            drawing = drawing.replace('(symbol "%s"' % key, '(symbol "%s"' % name, 1)
-            drawing = drawing.replace('(symbol "%s_' % base, '(symbol "%s_' % name)
-            drawing = _with_fields(drawing, data, '\t\t')
-            prefix = re.match(r'[A-Za-z]+', ref).group(0)
-            drawing = re.sub(r'\(property "Reference" "[^"]*"', '(property "Reference" "%s"' % prefix, drawing, count=1)
-            # Cache blocks sit two tabs deep, library symbols one.
-            return '\n'.join(line[1:] if line.startswith('\t') else line for line in drawing.split('\n'))
-    raise ValueError('%s is not on the schematic' % ref)
+    from alx.providers.kicad import sexpr
+    part = placed_parts(project).get(ref)
+    if part is None:
+        raise ValueError('%s is not on the schematic' % ref)
+    sheet = project / part['sheet']
+    body = sheet.read_text(encoding='utf-8')
+    root = sexpr(body)
+    placed = next(node for node in root.named('symbol')
+                  if any(len(p.children) > 2 and p.children[1] == 'Reference' and p.children[2] == ref
+                         for p in node.named('property')))
+    named = placed.named('lib_name') or placed.named('lib_id')
+    key = str(named[0].children[1])
+    cache = {str(node.children[1]): body[node.start:node.end]
+             for holder in root.named('lib_symbols') for node in holder.named('symbol')}
+    if key not in cache:
+        raise ValueError('%s: its drawing %s is not in the sheet\'s symbol cache' % (ref, key))
+    drawing = cache[key]
+    base = key.split(':')[-1]
+    drawing = drawing.replace('(symbol "%s"' % key, '(symbol "%s"' % name, 1)
+    drawing = drawing.replace('(symbol "%s_' % base, '(symbol "%s_' % name)
+    drawing = _with_fields(drawing, data, '\t\t')
+    prefix = re.match(r'[A-Za-z]+', ref).group(0)
+    drawing = re.sub(r'\(property "Reference" "[^"]*"', '(property "Reference" "%s"' % prefix, drawing, count=1)
+    # Cache blocks sit two tabs deep, library symbols one.
+    return '\n'.join(line[1:] if line.startswith('\t') else line for line in drawing.split('\n'))
 
 
-def add_symbol(library_file: Path, name: str, block: str) -> None:
-    """Put one symbol into a FireFli symbol library file, replacing one of the same name."""
-    body = library_file.read_text(encoding='utf-8') if library_file.is_file() else ''
-    existing: dict[str, str] = {}
-    if body:
-        existing = {_first_string(body, a): body[a:b] for a, b in _children(body, 0) if _head(body, a) == 'symbol'}
-    existing[name] = block
-    body = ''.join('\t%s\n' % item for _key, item in sorted(existing.items()))
-    library_file.write_text('(kicad_symbol_lib\n\t(version 20231120)\n\t(generator "firefli_lib")\n' + body + ')\n',
-                            encoding='utf-8')
+def in_library(symbols_text: str, name: str) -> bool:
+    """Whether a symbol library already holds a symbol of this name."""
+    return ('\n\t(symbol "%s"\n' % _esc(name)) in symbols_text
 
 
 def tidy_footprint(body: str, name: str) -> str:
@@ -543,28 +328,9 @@ def tidy_footprint(body: str, name: str) -> str:
     return USER_LAYER.sub('(layer "F.Fab")', body)
 
 
-def add_catalogue_row(catalogue: Path, row: dict[str, str]) -> None:
-    """One part's line in its library's catalogue, by MPN, keeping the file's own columns."""
-    rows, columns = {}, ['Reference', 'Value', 'Footprint', 'Datasheet', 'Description', 'Manufacturer', 'MPN',
-                         'LCSC', 'Note']
-    if catalogue.is_file():
-        with catalogue.open(newline='', encoding='utf-8') as stream:
-            reader = csv.DictReader(stream)
-            columns = list(reader.fieldnames or columns)
-            rows = {item['MPN']: item for item in reader}
-    for name in row:
-        if name not in columns:
-            columns.append(name)
-    rows[row['MPN']] = {**rows.get(row['MPN'], {}), **row}
-    with catalogue.open('w', newline='', encoding='utf-8') as stream:
-        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction='ignore')
-        writer.writeheader()
-        writer.writerows(rows[key] for key in sorted(rows))
-
-
 def same_drawing(project: Path, refs: list[str]) -> str | None:
     """Why these parts cannot be one library part (different drawings or footprints), or None."""
-    parts = _placed_parts(project)
+    parts = placed_parts(project)
     missing = [ref for ref in refs if ref not in parts]
     if missing:
         return 'not on the schematic: %s' % ', '.join(missing)
@@ -575,6 +341,5 @@ def same_drawing(project: Path, refs: list[str]) -> str | None:
     return None
 
 
-__all__ = ['ImportNeedsFriedl', 'add_catalogue_row', 'add_symbol', 'import_symbol', 'part_name', 'same_drawing',
-           'tidy_footprint', 'capacitance_pf', 'option_parts', 'parts_off_library', 'passive_matches',
-           'repair_sheets', 'resistance', 'size_of', 'volts']
+__all__ = ['EXTRA_FIELDS', 'KEEP_FIELDS', 'PART_DATA', 'import_symbol', 'in_library', 'option_parts',
+           'parts_off_library', 'passive_matches', 'same_drawing', 'size_of', 'tidy_footprint', 'volts']

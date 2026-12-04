@@ -360,8 +360,6 @@ class RealAddPassive(unittest.TestCase):
             self.assertEqual(again.failure["code"], "arguments_unusable", again.failure)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class CandidateSizes(unittest.TestCase):
@@ -391,3 +389,6 @@ class OneSizeTable(unittest.TestCase):
             self.assertIn(size, CHIP_METRIC)
             self.assertEqual(decode("UMK%sB7104KV-F" % code)["size"], size)
             self.assertEqual(decode("CC%sJRNPO9BN101" % size)["size"], size)
+
+if __name__ == "__main__":
+    unittest.main()

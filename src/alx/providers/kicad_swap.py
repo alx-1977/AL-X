@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from alx.providers.kicad_library_parts import is_power_ref
 
 # Fields a footprint never takes from its symbol: KiCad's own, and the simulator's.
 NOT_ON_BOARD = ('Reference', 'Footprint', 'ki_keywords', 'ki_fp_filters', 'ki_description')
@@ -69,11 +70,14 @@ def _placed(folder: Path):
             for n in symbol.named('property'):
                 if len(n.children) > 2:
                     fields.setdefault(str(n.children[1]), str(n.children[2]))
+            # Not fitted (DNP) is the symbol's own flag, kept beside its fields.
+            dnp = any(len(n.children) > 1 and str(n.children[1]) == 'yes' for n in symbol.named('dnp'))
+            fields['dnp'] = 'yes' if dnp else 'no'
             own = fields.get('Reference')
             if not lib_id or not own:
                 continue
             names = [own] + [str(n.children[1]) for n in _all(symbol, 'reference') if len(n.children) > 1]
-            names = tuple(dict.fromkeys(n for n in names if not n.startswith('#')))
+            names = tuple(dict.fromkeys(n for n in names if not is_power_ref(n)))
             if names:
                 uuid = [str(n.children[1]) for n in symbol.named('uuid') if len(n.children) > 1][:1]
                 unit = [str(n.children[1]) for n in symbol.named('unit') if len(n.children) > 1][:1]
@@ -86,6 +90,25 @@ def placed_symbols(folder: Path) -> dict[str, tuple[str, str, tuple[str, ...]]]:
     Reference, every reference it carries). A sheet used more than once gives one symbol several
     references; changing it changes them all."""
     return {name: (lib_id, own, names) for names, lib_id, own, _fields, _key in _placed(folder) for name in names}
+
+
+def placed_parts(folder: Path) -> dict[str, dict]:
+    """Every placed part by reference: its library ID, fields, whether it is fitted and its sheet.
+    The one reader of a project's placed parts (P0026 sweep, 4 Dec 2026: four readers had grown,
+    one matching text by indentation). Power symbols and flags are not parts."""
+    found: dict[str, dict] = {}
+    for names, lib_id, _own, fields, key in _placed(folder):
+        for ref in names:
+            found.setdefault(ref, {'ref': ref, 'lib_id': lib_id, 'fields': fields,
+                                   'dnp': fields.get('dnp') == 'yes', 'sheet': key[0]})
+    return found
+
+
+def off_library_parts(folder: Path) -> list[tuple[str, str]]:
+    """(reference, library ID) of every placed part that is not a FireFli library part."""
+    from alx.providers.kicad_library_parts import is_firefli
+    return sorted((ref, part['lib_id']) for ref, part in placed_parts(folder).items()
+                  if not is_firefli(part['lib_id']) and not part['lib_id'].startswith('power:'))
 
 
 SHOWN_CHANGES = 60
@@ -219,5 +242,6 @@ def board_fields(fields: dict[str, str]) -> dict[str, str]:
             if name not in NOT_ON_BOARD and not name.startswith(('ki_', 'Sim.'))}
 
 
-__all__ = ['board_fields', 'board_script', 'board_script_many', 'schematic_script_many', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs',
+__all__ = ['board_fields', 'board_script', 'board_script_many', 'off_library_parts', 'placed_parts',
+           'schematic_script_many', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs',
            'schematic_script', 'symbol_changes']

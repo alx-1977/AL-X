@@ -379,6 +379,15 @@ class Sheet:
     def _tree(self):
         return _sx(self.text)
 
+    def _view(self):
+        """The parsed sheet for reading only, parsed again only when the text changed (P0026: a
+        156-part swap parsed a 1.1 MB sheet 17 times per part and ran out of time). Never edited in
+        place: a method that changes nodes uses _tree."""
+        if self.__dict__.get("_viewed") is not self.text:
+            self._view_tree = _sx(self.text)
+            self._viewed = self.text
+        return self._view_tree
+
     def _libs(self, root):
         cache = _child(root, "lib_symbols") or []
         return {_unq(item[1]): item for item in _children(cache, "symbol")}
@@ -404,7 +413,7 @@ class Sheet:
         """List of dicts with ref, lib_id, value, at (x, y), rotation, mirror, uuid and pins {number: (x, y)}.
         only: just the symbols with that reference (P0026: one lookup worked out every pin of the
         sheet's 200 symbols, and a 156-part swap ran out of time)."""
-        root, _ = self._tree()
+        root, _ = self._view()
         libs = self._libs(root)
         found = []
         for symbol in _children(root, "symbol"):
@@ -1610,11 +1619,11 @@ class Sheet:
         """
         if footprint and "/" in footprint and ":" not in footprint:
             footprint = footprint.replace("/", ":", 1)
-        if lib_id not in _LIBRARY_SYMBOLS and lib_id not in self._libs(self._tree()[0]):
+        if lib_id not in _LIBRARY_SYMBOLS and lib_id not in self._libs(self._view()[0]):
             raise KeyError("name %s in the edit's symbols so the tool copies it in" % lib_id)
         before = self.symbol(ref)["pins"]
         self._ensure_lib(lib_id)
-        root, spans = self._tree()
+        root, spans = self._view()
         symbol = [s for s in _children(root, "symbol") if self._ref(s) == ref][0]
         start, end = spans[id(symbol)]
         block = self.text[start:end]
@@ -1639,7 +1648,7 @@ class Sheet:
         # The new part's own fields, from its library part: an assembler builds from these
         # (16 Nov: swapped switches still named the old PE42462 MPN, LCSC number and
         # datasheet). The old part's identity fields go; its reference stays.
-        library_fields = {_unq(p[1]): _unq(p[2]) for p in _children(self._libs(self._tree()[0])[lib_id], "property")}
+        library_fields = {_unq(p[1]): _unq(p[2]) for p in _children(self._libs(self._view()[0])[lib_id], "property")}
         kept = ("Reference", "Value", "Footprint")
         for name, start_at, end_at in reversed(_top_properties(block)):
             if name not in kept and name not in library_fields:
@@ -1662,7 +1671,7 @@ class Sheet:
                 block = (block[:where] + '\n\t\t(property "%s" %s\n\t\t\t(at %s %s 0)\n\t\t\t(hide yes)\n'
                          '\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n\t\t\t\t)\n\t\t\t)\n\t\t)'
                          % (name, _q(text), at_now.group(1), at_now.group(2)) + block[where:])
-        lib = self._libs(self._tree()[0])[lib_id]
+        lib = self._libs(self._view()[0])[lib_id]
         numbers = sorted({n for part in _children(lib, "symbol") for n in _lib_pins(part)},
                          key=lambda n: (len(n), n))
         block = _re.sub(r'\n\s*\(pin "[^"]*"\s*\(uuid "[^"]*"\)\s*\)', "", block)
@@ -1675,7 +1684,7 @@ class Sheet:
         return sorted(set(before.values()) - after)
 
     def _ensure_lib(self, lib_id):
-        root, spans = self._tree()
+        root, spans = self._view()
         if lib_id in self._libs(root):
             if lib_id not in _LIBRARY_SYMBOLS:
                 return
@@ -1686,7 +1695,7 @@ class Sheet:
             if stored:
                 first, last = spans[id(stored[0])]
                 self.text = self.text[:first] + self.text[last:]
-                root, spans = self._tree()
+                root, spans = self._view()
         block = _LIBRARY_SYMBOLS[lib_id]
         if "(extends" in block:
             raise ValueError("%s came without the symbol it extends; name it as LIBRARY:NAME from his "

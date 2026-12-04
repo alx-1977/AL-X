@@ -10,9 +10,9 @@ from __future__ import annotations
 import re
 import sqlite3
 from pathlib import Path
+from alx.providers.kicad_library_parts import REQUIRED_FIELDS, is_library_id, is_power_ref, ref_order
 
 # The fields every FireFli part carries when it is complete (D-085, library first).
-REQUIRED_FIELDS = ('MPN', 'Manufacturer', 'Datasheet', 'LCSC')
 SHOWN_FIELDS = ('value', 'footprint', 'mpn', 'manufacturer', 'lcsc')
 
 
@@ -23,7 +23,7 @@ def parts_list(folder: Path) -> dict[str, dict]:
     found = {}
     for names, lib_id, _own, fields, _key in _placed(Path(folder)):
         for ref in names:
-            if ref.startswith('#'):
+            if is_power_ref(ref):
                 continue
             found[ref] = {'part': lib_id, 'value': fields.get('Value', ''),
                           'footprint': fields.get('Footprint', ''), 'mpn': fields.get('MPN', ''),
@@ -31,18 +31,12 @@ def parts_list(folder: Path) -> dict[str, dict]:
     return found
 
 
-def _ref_key(ref: str):
-    match = re.fullmatch(r'([A-Za-z_#]*)(\d*)(.*)', ref)
-    prefix, number, rest = match.groups() if match else (ref, '', '')
-    return (prefix, int(number) if number else -1, rest)
-
-
 def part_changes(before: dict[str, dict], after: dict[str, dict], reasons: dict | None = None) -> list[dict]:
     """Each part added, removed, replaced (another library part) or changed (same part, other
     fields), by reference, with the old and new fields and her reason where she gave one."""
     reasons = reasons or {}
     changes = []
-    for ref in sorted(set(before) | set(after), key=_ref_key):
+    for ref in sorted(set(before) | set(after), key=ref_order):
         old, new = before.get(ref), after.get(ref)
         if old == new:
             continue
@@ -102,7 +96,7 @@ def designator_mismatches(original_text: str, copy_text: str) -> list[str]:
     if not now:
         return []
     usual = Counter(now.values()).most_common(1)[0][0]
-    return sorted((ref for ref, style in now.items() if style != usual and before.get(ref) != style), key=_ref_key)
+    return sorted((ref for ref, style in now.items() if style != usual and before.get(ref) != style), key=ref_order)
 
 
 def _model_present(footprint_text: str, library_root: Path) -> tuple[bool, str]:
@@ -144,7 +138,7 @@ def completeness(fields: dict, footprint_text: str | None, library_root: Path,
     for name in REQUIRED_FIELDS:
         if str(fields.get(name, '')).strip() in ('', '~'):
             missing.append(name)
-    if not re.fullmatch(r'[^/\\:]+:[^/\\:]+', str(fields.get('Footprint', ''))):
+    if not is_library_id(fields.get('Footprint', '')):
         missing.append('footprint')
     elif footprint_text is None:
         missing.append('footprint (%s not in the library)' % fields['Footprint'])

@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
+from alx.providers.kicad_library_parts import is_power_ref
 
 BEND_DEGREES = 20.0
 SHUNT_OFF_MM = 1.5
@@ -52,7 +53,7 @@ def rf_feed_findings(board_text: str) -> list[dict]:
     from alx.providers.kicad_index import board_index
     shapes = defaultdict(list)
     for o in board_index(board_text)['objects']:
-        if o['kind'] == 'pad' and o['ref'] and not o['ref'].startswith('#') and o.get('at'):
+        if o['kind'] == 'pad' and o['ref'] and not is_power_ref(o['ref']) and o.get('at'):
             shapes[(o['ref'], o['pad'], o['net'])].append(o)
     # A pad drawn as several shapes (one number, one net) is one pad, at their middle
     # (review of #257: a split feed pad read as two feeds and the antenna went unchecked).

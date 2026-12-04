@@ -50,6 +50,11 @@ from alx.providers.kicad_copper import (
     SOLVER_GRID_M, GeometryJudgement, stackup, extract, geometry, fasthenry_input,
     solver_nonconverged, parse_impedance, wheeler,
 )
+from alx.providers.kicad_library_parts import FIELDS, is_firefli, is_library_id
+from alx.providers.kicad_swap import off_library_parts
+
+# The fields a change order shows beside a library part: its maker, part number and LCSC number.
+EXTRA_FIELDS = FIELDS[5:]
 
 logger = logging.getLogger(__name__)
 
@@ -318,26 +323,6 @@ def _placed_extent(extent, offset, rotate):
         corners = turned
     corners = [(x + offset[0], y + offset[1], z + offset[2]) for x, y, z in corners]
     return (tuple(min(p[i] for p in corners) for i in range(3)), tuple(max(p[i] for p in corners) for i in range(3)))
-
-
-def _non_library_parts(folder):
-    """(reference, lib_id) of every placed symbol in a folder's schematics that is not a FireFli
-    library part; power symbols and flags (#PWR, #FLG) are not parts."""
-    found = []
-    for sheet in sorted(Path(folder).rglob('*.kicad_sch')):
-        if any(part.startswith('.') or part == 'backups' or part.endswith('-backups')
-               for part in sheet.relative_to(folder).parts[:-1]):
-            continue
-        try:
-            source = sheet.read_text(errors='replace')
-        except OSError:
-            continue
-        for match in re.finditer(r'\n\t\(symbol\n\t\t\(lib_id "((?:[^"\\]|\\.)*)"\)(.*?)\n\t\)', source, re.S):
-            reference = re.search(r'\(property "Reference" "((?:[^"\\]|\\.)*)"', match.group(2))
-            reference = reference.group(1) if reference else '?'
-            if not reference.startswith('#') and not match.group(1).startswith('FireFli_'):
-                found.append((reference, match.group(1)))
-    return found
 
 
 # AL/X's own program, wherever it runs from (P0026, 4 Dec 2026: the board agent read her KiCad
@@ -1253,7 +1238,7 @@ class KiCadProvider:
         except ValueError as error:
             raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
         part = str(arguments.get('part') or '').strip()
-        if not refs or not re.fullmatch(r'[^/\\:]+:[^/\\:]+', part):
+        if not refs or not is_library_id(part):
             raise KiCadError('arguments_unusable', {'detail': 'refs (e.g. ["C94-C96"]) and part, the library '
                                                     'symbol LIBRARY:NAME from find_part'})
         work_copy_id = arguments['work_copy_id']
@@ -1273,7 +1258,7 @@ class KiCadProvider:
                 'a part made with add_passive or add_part is in the library copy until it is saved: '
                 'save_library the copy (no approval), then call swap_part again'))) from error
         footprint = fields.get('Footprint', '')
-        if not re.fullmatch(r'[^/\\:]+:[^/\\:]+', footprint):
+        if not is_library_id(footprint):
             raise KiCadError('arguments_unusable', {'detail': '%s names no footprint (LIBRARY:NAME)' % part})
         placed = placed_symbols(project)
         unknown = [ref for ref in refs if ref not in placed]
@@ -2175,12 +2160,12 @@ class KiCadProvider:
                         # Seen as it happens, not first at write-back: parts new to his project that are
                         # not FireFli library parts, which write_back will refuse (19 Nov 2026).
                         try:
-                            original = set(_non_library_parts(Path(meta['source']).parent
+                            original = set(off_library_parts(Path(meta['source']).parent
                                                               if Path(meta['source']).is_file()
                                                               else Path(meta['source'])))
                         except (KeyError, OSError):
                             original = set()
-                        new = sorted(set(_non_library_parts(project)) - original)
+                        new = sorted(set(off_library_parts(project)) - original)
                         if new:
                             result['not_library_parts'] = {
                                 'parts': ['%s (%s)' % item for item in new[:30]],
@@ -3035,7 +3020,7 @@ class KiCadProvider:
             if not meta.get('library'):
                 raise KiCadError('arguments_unusable', {'detail': 'add_alternative needs a copy_library work copy'})
             part, code = str(arguments.get('part') or '').strip(), str(arguments.get('lcsc') or '').strip()
-            if not re.fullmatch(r'[^/\\:]+:[^/\\:]+', part) or not LCSC.fullmatch(code):
+            if not is_library_id(part) or not LCSC.fullmatch(code):
                 raise KiCadError('arguments_unusable', {'detail': 'part LIBRARY:NAME and lcsc (C…)'})
             project = root / 'project'
             symbol = library_part(project, part)
@@ -4581,7 +4566,7 @@ class KiCadProvider:
                 refs = expand_refs(group.get('refs')) if isinstance(group, dict) else []
             except ValueError as error:
                 raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
-            if not refs or not re.fullmatch(r'[^/\\:]+:[^/\\:]+', part):
+            if not refs or not is_library_id(part):
                 raise KiCadError('arguments_unusable', {'detail': 'each swap is {refs, part}: part LIBRARY:NAME'})
             twice = [ref for ref in refs if ref in wanted and wanted[ref] != part]
             if twice:
@@ -4603,7 +4588,7 @@ class KiCadProvider:
                 raise KiCadError('arguments_unusable', dict(error.recovery or {}, part=part, hint=(
                     'a part made with add_passive, add_part or take_import_parts is in the library copy until '
                     'it is saved: save_library the copy (no approval), then call swap_part again'))) from error
-            if not re.fullmatch(r'[^/\\:]+:[^/\\:]+', fields[part].get('Footprint', '')):
+            if not is_library_id(fields[part].get('Footprint', '')):
                 raise KiCadError('arguments_unusable', {'detail': '%s names no footprint (LIBRARY:NAME)' % part})
         placed = placed_symbols(project)
         unknown = sorted(ref for ref in wanted if ref not in placed)
@@ -4674,15 +4659,16 @@ class KiCadProvider:
         0 ohm link and jumper with the nets it joins, for him to say which are fitted. The copy is
         an import's: its checks list every ERC error, and the schematic step cannot be approved
         while a part is not on the FireFli library."""
-        from alx.providers.kicad_import import (ImportNeedsFriedl, option_parts, parts_off_library,
-                                                passive_matches, repair_sheets)
+        from alx.providers.kicad_hierarchy import HierarchyError, adopt_root
+        from alx.providers.kicad_import import option_parts, parts_off_library, passive_matches
         work_id, root, meta = self._new_board_copy(arguments['project_dir'], {'import': True})
         project = root / 'project'
         try:
-            sheets = repair_sheets(project, Path(meta['board']).stem)
-        except ImportNeedsFriedl as error:
+            sheets = adopt_root(project, Path(meta['board']).stem)
+        except HierarchyError as error:
             shutil.rmtree(root, ignore_errors=True)
-            raise KiCadError('import_needs_friedl', {'detail': error.detail}) from error
+            raise KiCadError(error.code if error.code == 'import_needs_friedl' else 'unsupported_project',
+                             {'detail': error.detail}) from error
         except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
             shutil.rmtree(root, ignore_errors=True)
             raise KiCadError('unsupported_project', {'detail': 'the import could not be read: %s' % error}) from error
@@ -4728,8 +4714,8 @@ class KiCadProvider:
         done; extract.py made a call). A part is one drawing: refs on different symbols or
         footprints are refused, never merged."""
         from alx.providers.kicad_eco import completeness
-        from alx.providers.kicad_import import (PART_DATA, add_catalogue_row, add_symbol, import_symbol, part_name,
-                                                same_drawing, tidy_footprint)
+        from alx.providers.kicad_import import PART_DATA, import_symbol, in_library, same_drawing, tidy_footprint
+        from alx.providers.kicad_library_parts import part_name, with_catalogue_row, with_symbol
         from alx.providers.kicad_passives import CACHE
         from alx.providers.kicad_swap import expand_refs
         parts = plain(arguments.get('parts'))
@@ -4766,14 +4752,21 @@ class KiCadProvider:
                 if missing or not refs:
                     refused.append({'part': item.get('mpn'), 'why': 'needs %s' % ', '.join(missing or ['refs'])})
                     continue
-                if not symbols_file.is_file():
-                    refused.append({'part': item['mpn'], 'why': 'no FireFli library named %s' % item['library']})
+                if not symbols_file.is_file() or not (library / 'catalogue' / ('FireFli_%s.csv' % item['library'])).is_file():
+                    refused.append({'part': item['mpn'], 'why': 'no FireFli library named %s with a catalogue'
+                                    % item['library']})
                     continue
                 why = same_drawing(project, refs)
                 if why:
                     refused.append({'part': item['mpn'], 'refs': refs, 'why': why})
                     continue
                 name = part_name(item['mpn'])
+                if in_library(symbols_file.read_text(encoding='utf-8'), name):
+                    # A part already in the library keeps its drawing: one design never overwrites
+                    # another's (convert/extract.py). It is swapped to as it is.
+                    taken.append({'refs': refs, 'part': 'FireFli_%s:%s' % (item['library'], name),
+                                  'complete': None, 'already_in_library': True})
+                    continue
                 data = {'Value': item['mpn'].strip(), 'Footprint': 'FireFli_%s:%s' % (item['library'], name),
                         'Datasheet': str(item['datasheet']).strip(), 'Description': str(item['description']).strip(),
                         'Manufacturer': str(item['manufacturer']).strip(), 'MPN': item['mpn'].strip(),
@@ -4831,10 +4824,13 @@ class KiCadProvider:
                     pretty.mkdir(parents=True, exist_ok=True)
                     footprint_text = tidy_footprint(saved.read_text(encoding='utf-8'), name)
                     (pretty / (name + '.kicad_mod')).write_text(footprint_text, encoding='utf-8')
-                    add_symbol(symbols_file, name, symbol)
+                    symbols_file.write_text(with_symbol(symbols_file.read_text(encoding='utf-8'), symbol),
+                                            encoding='utf-8')
                     prefix = re.match(r'[A-Za-z]+', refs[0]).group(0)
-                    add_catalogue_row(library / 'catalogue' / ('FireFli_%s.csv' % item['library']),
-                                      {'Reference': prefix, **data, 'Note': str(item.get('note') or '').strip()})
+                    catalogue = library / 'catalogue' / ('FireFli_%s.csv' % item['library'])
+                    catalogue.write_text(with_catalogue_row(
+                        catalogue.read_text(encoding='utf-8'),
+                        {'Reference': prefix, **data, 'Note': str(item.get('note') or '').strip()}), encoding='utf-8')
                     found = completeness(data, footprint_text, real_library or library,
                                          (real_library / CACHE) if real_library else None)
                     taken.append({'refs': refs, 'part': 'FireFli_%s:%s' % (item['library'], name),
@@ -4941,7 +4937,7 @@ class KiCadProvider:
             library = None
         gaps = {}
         for name in names:
-            if not name.startswith('FireFli_'):
+            if not is_firefli(name):
                 continue
             try:
                 symbol = self._library_parts([name], project, 'symbols')[name]
@@ -4954,7 +4950,7 @@ class KiCadProvider:
             fields = library_fields(symbol)
             footprint = str(fields.get('Footprint', ''))
             footprint_text = None
-            if re.fullmatch(r'[^/\\:]+:[^/\\:]+', footprint):
+            if is_library_id(footprint):
                 with suppress(KiCadError):
                     key = footprint.replace(':', '/', 1)
                     footprint_text = self._library_parts([key], project, 'footprints')[key]
@@ -5017,7 +5013,7 @@ class KiCadProvider:
                     entry['missing'] = gaps[name]
                 with suppress(KiCadError):
                     fields = library_fields(self._library_parts([name], project, 'symbols')[name])
-                    entry.update({k.lower(): fields[k] for k in ('MPN', 'Manufacturer', 'LCSC') if fields.get(k)})
+                    entry.update({k.lower(): fields[k] for k in EXTRA_FIELDS if fields.get(k)})
                 library_parts.append(entry)
             stock = self._stock_of(library_parts)
             _totals, signatures = self._board_drc(root, meta)
@@ -5202,7 +5198,7 @@ class KiCadProvider:
             # Every part on his boards comes from the FireFli library, built from its datasheet with
             # its part number (19 Nov 2026: the LED circuit was drawn with KiCad's generic parts).
             # Parts already in his project stay as they are; a new one must be a library part.
-            added = sorted(set(_non_library_parts(root / 'project')) - set(_non_library_parts(source)))
+            added = sorted(set(off_library_parts(root / 'project')) - set(off_library_parts(source)))
             if added:
                 raise KiCadError('library_parts_required', {
                     'detail': 'these parts are not FireFli library parts: find_part, or add_part from the '

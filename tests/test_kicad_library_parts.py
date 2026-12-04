@@ -18,7 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from alx.config.settings import KiCadSettings  # noqa: E402
-from alx.providers.kicad import KiCadError, KiCadProvider, _non_library_parts, library_inventory  # noqa: E402
+from alx.providers.kicad import KiCadError, KiCadProvider, library_inventory  # noqa: E402
+from alx.providers.kicad_swap import off_library_parts  # noqa: E402
 from alx.providers.kicad_library_parts import part_name, with_catalogue_row  # noqa: E402
 from alx.providers.coding_process import run_kicad_engine  # noqa: E402
 from alx.providers.kicad_part_builder import PartSpecError, build_footprint, build_symbol  # noqa: E402
@@ -143,7 +144,7 @@ class LibraryCopyTests(unittest.TestCase):
                      '\t(symbol\n\t\t(lib_id "FireFli_ICs:LM393A-DFGR")\n\t\t(property "Reference" "IC4")\n\t)\n'
                      '\t(symbol\n\t\t(lib_id "power:GND")\n\t\t(property "Reference" "#PWR01")\n\t)\n)\n')
             (Path(folder) / "a.kicad_sch").write_text(sheet)
-            self.assertEqual(_non_library_parts(folder), [("D14", "Device:D_Schottky")])
+            self.assertEqual(off_library_parts(folder), [("D14", "Device:D_Schottky")])
 
     def test_a_library_part_takes_the_makers_model_without_reading_it(self) -> None:
         """1 Dec: the back-hinge FPC's STEP was read in 142 pieces and pasted in by scripts."""

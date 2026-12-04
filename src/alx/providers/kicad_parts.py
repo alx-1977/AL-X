@@ -18,16 +18,18 @@ import re
 from pathlib import Path
 from typing import Any
 
+from alx.providers.kicad_library_parts import part_name
+
 _PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1.0, "k": 1e3, "K": 1e3,
-           "M": 1e6, "R": 1.0}
+           "M": 1e6, "R": 1.0, "E": 1.0}
 
 
 def value_of(text: str) -> float | None:
-    """A component value as a number: 100n, 1u, 1 µF, 4k7, 10k, 0R, 2.2uH, 0.47 Ω."""
+    """A component value as a number: 100n, 1u, 1 µF, 4k7, 10k, 0R, 2.2uH, 0.47 Ω; Altium's E for ohms (10E, 0E)."""
     cleaned = str(text).strip().replace("Ω", "").replace("ohm", "").replace("Ohm", "")
     cleaned = re.sub(r"\s+", "", cleaned)
     cleaned = re.sub(r"(?i)(f|h)$", "", cleaned)
-    match = re.fullmatch(r"(\d+(?:\.\d+)?)([pnuµmkKMR]?)(\d*)", cleaned)
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([pnuµmkKMRE]?)(\d*)", cleaned)
     if not match:
         return None
     number, prefix, tail = match.groups()
@@ -45,6 +47,12 @@ def _package(row: dict[str, str]) -> str:
     found = re.search(r"\b((?:U?DFN|QFN|TDFN|WSON|SON|SOT|SOIC|SSOP|TSSOP|MSOP|SC-?70|DO-|SMA|SMB|LGA|BGA)"
                       r"[-\w. x]*|\d{4} \(\d{4} metric\)|\d{4})", row.get("Description", ""))
     return found.group(1).strip() if found else name
+
+
+def catalogue_rows(library_root: Path, library: str) -> list[dict[str, str]]:
+    """Every row of one FireFli library's catalogue (catalogue/<library>.csv)."""
+    with (Path(library_root) / "catalogue" / (library + ".csv")).open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
 
 
 def find_parts(library_root: Path, terms: str = "", value: str = "", package: str = "",
@@ -71,29 +79,28 @@ def find_parts(library_root: Path, terms: str = "", value: str = "", package: st
                 first = next(csv.DictReader(handle), {})
             if not first or not first.get("Reference", "").casefold().startswith(kind.casefold()):
                 continue
-        with table.open(newline="", encoding="utf-8") as handle:
-            for row in csv.DictReader(handle):
-                haystack = " ".join(row.get(k, "") for k in ("MPN", "Value", "Description", "Manufacturer",
-                                                          "Footprint", "Package")).casefold()
-                if words and not all(w in haystack for w in words):
+        for row in catalogue_rows(library_root, library):
+            haystack = " ".join(row.get(k, "") for k in ("MPN", "Value", "Description", "Manufacturer",
+                                                      "Footprint", "Package")).casefold()
+            if words and not all(w in haystack for w in words):
+                continue
+            if wanted is not None:
+                have = value_of(row.get("Value", ""))
+                if have is None or abs(have - wanted) > wanted * 1e-6 + 1e-15:
                     continue
-                if wanted is not None:
-                    have = value_of(row.get("Value", ""))
-                    if have is None or abs(have - wanted) > wanted * 1e-6 + 1e-15:
-                        continue
-                pkg = _package(row)
-                if package and package.casefold() not in " ".join(
-                        (row.get("Footprint", ""), pkg, row.get("Description", ""))).casefold():
-                    continue
-                mpn = row.get("MPN", "")
-                matches.append({
-                    "symbol": "%s:%s" % (library, re.sub(r"[/,\\ ]", "_", mpn)),
-                    "footprint": row.get("Footprint", ""),
-                    "value": row.get("Value", ""), "mpn": mpn, "manufacturer": row.get("Manufacturer", ""),
-                    "package": pkg, "lcsc": row.get("LCSC", ""), "description": row.get("Description", ""),
-                    **({"jlc_library": row["JLC library"]} if row.get("JLC library") else {}),
-                    **({"note": row["Note"]} if row.get("Note") else {}),
-                })
+            pkg = _package(row)
+            if package and package.casefold() not in " ".join(
+                    (row.get("Footprint", ""), pkg, row.get("Description", ""))).casefold():
+                continue
+            mpn = row.get("MPN", "")
+            matches.append({
+                "symbol": "%s:%s" % (library, part_name(mpn)),
+                "footprint": row.get("Footprint", ""),
+                "value": row.get("Value", ""), "mpn": mpn, "manufacturer": row.get("Manufacturer", ""),
+                "package": pkg, "lcsc": row.get("LCSC", ""), "description": row.get("Description", ""),
+                **({"jlc_library": row["JLC library"]} if row.get("JLC library") else {}),
+                **({"note": row["Note"]} if row.get("Note") else {}),
+            })
     exact = [m for m in matches if words and m["mpn"].casefold() == terms.strip().casefold()]
     ordered = exact + [m for m in matches if m not in exact]
     return {"count": len(ordered), "parts": ordered[:max(1, min(limit, 100))],

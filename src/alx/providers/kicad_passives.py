@@ -23,6 +23,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from alx.providers.kicad_library_parts import jlc_label
 
 # Sizes the generator has footprints for (generator/capacitors.py FOOTPRINTS).
 # The capacitor sizes the FireFli library has footprints for, by Taiyo Yuden's size code, and
@@ -92,10 +93,6 @@ def decode(mpn: str) -> dict | None:
     return None
 
 
-def _jlc_label(library: str | None) -> str:
-    return {'base': 'Basic', 'basic': 'Basic', 'preferred': 'Preferred'}.get(str(library or '').lower(), 'Extended')
-
-
 def catalogue_date(cache: Path) -> str:
     return datetime.fromtimestamp(cache.stat().st_mtime, tz=timezone.utc).date().isoformat()
 
@@ -126,7 +123,7 @@ def jlc_candidates(cache: Path, pf: float, size: str, limit: int = 12) -> list[d
                     continue
                 best = found.get(part['mpn'])
                 if best is None or stock > best['stock']:
-                    found[part['mpn']] = dict(part, lcsc=lcsc, jlc_library=_jlc_label(library), stock=int(stock))
+                    found[part['mpn']] = dict(part, lcsc=lcsc, jlc_library=jlc_label(library), stock=int(stock))
     finally:
         connection.close()
     order = {'C0G': 0, 'X7R': 1, 'X5R': 2}
@@ -150,7 +147,7 @@ def jlc_listing(cache: Path, mpn: str, manufacturer: str) -> dict | None:
         rows = stocked
     if len(rows) != 1:
         return None
-    return {'lcsc': rows[0][0], 'jlc_library': _jlc_label(rows[0][2]), 'stock': int(rows[0][3] or 0)}
+    return {'lcsc': rows[0][0], 'jlc_library': jlc_label(rows[0][2]), 'stock': int(rows[0][3] or 0)}
 
 
 def generator_entry(part: dict, lcsc: str) -> str:

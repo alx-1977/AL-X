@@ -812,7 +812,7 @@ class KiCadTests(unittest.TestCase):
 
     def two_top_level_sheets(self):
         (self.project / 'test.kicad_sch').write_text(
-            '(kicad_sch\n\t(symbol\n\t\t(lib_id "Device:R")\n\t\t(uuid "s1")\n\t\t(path "/a"\n\t)\n)\n')
+            '(kicad_sch\n\t(symbol\n\t\t(lib_id "Device:R")\n\t\t(uuid "s1")\n\t\t(path "/a")\n\t)\n)\n')
         (self.project / 'b.kicad_sch').write_text('(kicad_sch)\n')
         pro = dict(PROJECT, schematic={'top_level_sheets': [
             {'filename': 'test.kicad_sch', 'name': 'A', 'uuid': 'a'},
