@@ -1149,18 +1149,18 @@ class KiCadProvider:
         they are saved first (27 Nov 2026: one job read the M-SoM datasheet 26 times; Friedl: saved
         without asking, in the library's facts folder; 28 Nov: captured in full the first time)."""
         from alx.providers.kicad_facts import FactsError, find, library_part, passive, pins_total, save, view
+        from alx.providers.kicad_facts import FACT_FIELDS, SAVE_FIELDS
         library = self._firefli_library()
         part = str(arguments.get('part') or '').strip()
         start = arguments.get('start') or 0
         if not isinstance(start, int) or isinstance(start, bool) or start < 0:
             raise KiCadError('arguments_unusable', {'detail': 'start is the next_start a previous part_facts gave'})
         symbol = library_part(library, part)
-        saving = any(arguments.get(k) for k in ('pins', 'notes', 'aliases', 'description', 'index', 'fits',
-                                                 'category', 'specs'))
+        saving = any(arguments.get(k) for k in SAVE_FIELDS)
         if passive(symbol):
             # 28 Nov replay: 18 calls fetched, read and noted datasheets of resistors and capacitors.
             # Its ratings may be kept (1 Dec): a replacement for it is compared against them.
-            ratings_only = not any(arguments.get(k) for k in ('pins', 'notes', 'aliases', 'description', 'index', 'fits'))
+            ratings_only = not any(arguments.get(k) for k in FACT_FIELDS)
             if saving and not ratings_only:
                 raise KiCadError('arguments_unusable', {'detail': PASSIVE_HINT % symbol['library'][8:-1].lower()})
             if not saving:
@@ -3772,11 +3772,13 @@ class KiCadProvider:
                 raise KiCadError('arguments_unusable', {'detail': 'set_model needs a copy_library work copy; a '
                                                         'board copy then takes it with refresh_models in an edit'})
             given = str(arguments.get('footprint') or '').strip().replace(':', '/', 1)
-            body = arguments.get('body')
+            # The broker hands lists over frozen, as tuples (PR #259 review: every set_model with a
+            # body was refused).
+            body = plain(arguments.get('body'))
             if not re.fullmatch(r'[^/\\:]+/[^/\\:]+', given):
                 raise KiCadError('arguments_unusable', {'detail': 'footprint is LIBRARY/NAME'})
             if (not isinstance(body, list) or len(body) != 2
-                    or not all(isinstance(v, (int, float)) and v > 0 for v in body)):
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in body)):
                 raise KiCadError('arguments_unusable', {'detail': 'body is [width, depth] in mm from the datasheet'})
             library, name = given.split('/', 1)
             stem = 'FireFli_' + re.sub(r'^FireFli_', '', library)

@@ -435,6 +435,21 @@ class BoardAgentTests(unittest.TestCase):
         self.assertEqual((stopped["status"], stopped["stop_reason"]), ("stopped", "call_limit"))
         self.assertEqual(len(model.requests), 6)
 
+    def test_a_ratings_save_clears_that_parts_lookup(self) -> None:
+        """PR #259 review: a save of only category and specs left the old lookup cached."""
+        def dispatch(item):
+            self.dispatched.append(item)
+            return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
+                item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED,
+                {"action": "part_facts", "result": {"part": "U1"}}))
+        lookup = {"action": "part_facts", "part": "U1"}
+        ratings = {"action": "part_facts", "part": "U1", "category": "ldo", "specs": [{"name": "vin_max", "value": 6}]}
+        model = SessionModel([call(lookup), call(ratings), call(ratings), call(lookup), report("step_ready", "schematic")])
+        done = BoardJobAgent(model, dispatch, (KICAD,), Path(self.folder.name)).work(
+            job_id=None, brief="Rate a part.", message=None, max_calls=20)
+        self.assertEqual(sum(1 for item in self.dispatched if item.arguments.get("category") == "ldo"), 2)
+        self.assertFalse(done["calls"][3].get("repeated_read"))
+
     def test_saving_one_parts_facts_keeps_the_others_lookups(self) -> None:
         """P0026: every facts save threw away every other part's lookup, and each was asked again."""
         def dispatch(item):

@@ -24,6 +24,7 @@ from datetime import date
 from pathlib import Path
 
 FOLDER = "facts"
+from alx.contracts.kicad import FACT_FIELDS, SAVE_FIELDS  # noqa: E402,F401 - the one list, shared with the board agent
 MAX_PINS = 400
 MAX_NOTES = 80
 MAX_INDEX = 60

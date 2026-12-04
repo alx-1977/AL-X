@@ -31,7 +31,7 @@ from alx.contracts import (
     CapabilityAttempt, CapabilityAttemptDisposition, CapabilityCall, CapabilityDefinition,
     ModelCompletion, ModelMessage, ModelRequest, ModelRole, ReasoningModel,
 )
-from alx.contracts.kicad import PresentationEditScope, presentation_edit_scope
+from alx.contracts.kicad import SAVE_FIELDS, PresentationEditScope, presentation_edit_scope
 from alx.contracts.usage import is_measured
 from alx.specialists.worker import MechanicalWorker, WorkerError, _catalogue, _plain, worker_tools
 
@@ -49,7 +49,8 @@ NOTEBOOK_KEPT = 80
 UNCHANGING_READS = ("read_reference", "fetch_datasheet")
 # A facts lookup is kept too until facts are next saved (28 Nov replay: six of 17 lookups asked
 # again for a part a few calls after the first answer).
-FACTS_SAVES = ("pins", "notes", "aliases", "description", "index", "fits")
+# The part_facts fields that save facts: the one list in the contracts (PR #259 review).
+FACTS_SAVES = SAVE_FIELDS
 # What a stretch is measured by when it ends (P0026, 4 Dec 2026: 800 calls over three stretches
 # took the ERC from 16 to 15 errors and nothing noticed). Fewer is better for each.
 MEASURES = ("erc_errors", "drc_errors", "parts_off_library")

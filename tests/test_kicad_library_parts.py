@@ -163,8 +163,9 @@ class LibraryCopyTests(unittest.TestCase):
             provider = KiCadProvider(settings, lambda exe, args: None)
             provider.parts_inbox = inbox
             copy = provider.copy_library({"library_dir": str(root)})["work_copy_id"]
+            # As the broker hands it over: lists frozen into tuples (PR #259 review).
             done = provider.set_model({"work_copy_id": copy, "footprint": "FireFli_ICs:DFN8", "files": "maker",
-                                       "body": [2.0, 3.0]})
+                                       "body": (2.0, 3.0)})
             self.assertEqual(done["footprint"], "FireFli_ICs/DFN8")
             self.assertIn("refresh_models", done["next"])
             project = settings.work_root / copy / "project"

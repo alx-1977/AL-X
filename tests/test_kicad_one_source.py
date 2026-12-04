@@ -18,25 +18,28 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "alx"
 FILES = sorted((SOURCE / "providers").glob("kicad*.py")) + [
-    SOURCE / "tools" / "kicad.py", SOURCE / "tools" / "board_agent.py", SOURCE / "specialists" / "board_agent.py"]
+    SOURCE / "tools" / "kicad.py", SOURCE / "tools" / "board_agent.py", SOURCE / "specialists" / "board_agent.py",
+    SOURCE / "contracts" / "kicad.py"]
 # Run inside KiCad's own Python, apart from AL/X's code.
 IN_KICAD = {"kicad_schematic_helpers.py", "kicad_helpers.py", "kicad_board_helpers.py"}
 
 # (what, pattern, its one home)
 FACTS = (
-    ("chip sizes and their metric names", r"['\"]0402['\"][^\n]{0,80}['\"]0603['\"]|0402\|0603", "kicad_passives.py"),
-    ("LIBRARY:NAME", re.escape("[^/\\\\:]+:"), "kicad_library_parts.py"),
-    ("what a FireFli part is", r"startswith\(\s*['\"]FireFli_", "kicad_library_parts.py"),
-    ("what a power symbol is", r"ref[^\n]{0,12}\.startswith\(\s*['\"]#['\"]\s*\)", "kicad_library_parts.py"),
-    ("a part's library name from its part number", re.escape("[/,\\\\ ]"), "kicad_library_parts.py"),
-    ("JLC's library labels", r"['\"]base['\"]\s*:\s*['\"]Basic['\"]", "kicad_library_parts.py"),
+    ("chip sizes and their metric names", r"['\"]0402['\"][^\n]{0,80}['\"]0603['\"]|0402\|0603", "providers/kicad_passives.py"),
+    ("LIBRARY:NAME", re.escape("[^/\\\\:]+:"), "providers/kicad_library_parts.py"),
+    ("what a FireFli part is", r"startswith\(\s*['\"]FireFli_", "providers/kicad_library_parts.py"),
+    ("what a power symbol is", r"ref[^\n]{0,12}\.startswith\(\s*['\"]#['\"]\s*\)", "providers/kicad_library_parts.py"),
+    ("a part's library name from its part number", re.escape("[/,\\\\ ]"), "providers/kicad_library_parts.py"),
+    ("JLC's library labels", r"['\"]base['\"]\s*:\s*['\"]Basic['\"]", "providers/kicad_library_parts.py"),
     ("the fields a complete part needs", r"['\"]MPN['\"],\s*['\"]Manufacturer['\"],\s*['\"]Datasheet['\"],\s*['\"]LCSC['\"]",
-     "kicad_library_parts.py"),
-    ("a component value as a number", r"^def (value_of|resistance|capacitance_pf|_ohms|farads)\b", "kicad_parts.py"),
-    ("the catalogue's rows", r"^def (catalogue_rows|_catalogue)\b", "kicad_parts.py"),
-    ("the order of references", r"^def (ref_order|_ref_key)\b", "kicad_library_parts.py"),
+     "providers/kicad_library_parts.py"),
+    ("a component value as a number", r"^def (value_of|resistance|capacitance_pf|_ohms|farads)\b", "providers/kicad_parts.py"),
+    ("the catalogue's rows", r"^def (catalogue_rows|_catalogue)\b", "providers/kicad_parts.py"),
+    ("the order of references", r"^def (ref_order|_ref_key)\b", "providers/kicad_library_parts.py"),
     ("the placed parts of a project", r"^def (placed_parts|_placed_parts|_non_library_parts|off_library_parts)\b"
-     r"|\\n\\t\\\(symbol\\n\\t\\t\\\(lib_id", "kicad_swap.py"),
+     r"|\\n\\t\\\(symbol\\n\\t\\t\\\(lib_id", "providers/kicad_swap.py"),
+    ("the part_facts fields that save facts", r"['\"]pins['\"],\s*['\"]notes['\"],\s*['\"]aliases['\"]",
+     "contracts/kicad.py"),
 )
 
 
@@ -46,7 +49,7 @@ class OneSource(unittest.TestCase):
             with self.subTest(what):
                 found = []
                 for path in FILES:
-                    if path.name in (home, *IN_KICAD) or path.name == "kicad_schematic_helpers.py":
+                    if path == SOURCE / home or path.name in IN_KICAD:
                         continue
                     for number, line in enumerate(path.read_text().splitlines(), 1):
                         if re.search(pattern, line):
@@ -57,7 +60,7 @@ class OneSource(unittest.TestCase):
         """A pattern that matches nothing anywhere proves nothing: each must match in its home."""
         for what, pattern, home in FACTS:
             with self.subTest(what):
-                text = (SOURCE / "providers" / home).read_text()
+                text = (SOURCE / home).read_text()
                 self.assertTrue(any(re.search(pattern, line) for line in text.splitlines()),
                                 "%s: its home %s no longer matches the check" % (what, home))
 
