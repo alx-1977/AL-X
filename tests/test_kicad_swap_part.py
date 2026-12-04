@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPOSITORY_ROOT / "tests"))
 
 from alx.providers.kicad_passives import (decode, generator_entry, jlc_candidates, jlc_listing,  # noqa: E402
                                           with_entry, with_lcsc_row)
-from alx.providers.kicad_swap import (board_fields, board_script, expand_refs, library_fields,  # noqa: E402
+from alx.providers.kicad_swap import (board_fields, board_script_many, expand_refs, library_fields,  # noqa: E402
                                       placed_symbols, schematic_refs, symbol_changes)
 
 GENERATOR = '''PARTS = (
@@ -184,8 +184,9 @@ class SwapPieces(unittest.TestCase):
             self.assertEqual((len(changes), omitted), (60, 5))
 
     def test_a_part_that_keeps_its_footprint_takes_only_the_fields(self):
-        script = board_script(["R1", "R2"], "Lib:F", {"Value": "1k"}, keep=("R2",))
-        self.assertIn("if ref not in ['R2']:", script)
+        script = board_script_many([(["R1", "R2"], "Lib:F", {"Value": "1k"}, ("R2",))])
+        self.assertIn("(['R1', 'R2'], ['R2'], 'Lib/F', {'Value': '1k'})", script)
+        self.assertIn("if ref not in keep:", script)
         self.assertIn("set_field(board, ref, name, value)", script)
 
 

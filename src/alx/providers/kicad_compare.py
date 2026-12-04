@@ -24,30 +24,10 @@ import re
 from collections.abc import Mapping
 from alx.providers.kicad_library_parts import jlc_label
 
-# What a pin is, chosen from the datasheet. A supply for the logic level (VIO) is not the
-# chip's supply, and an analog output (SPLIT) is neither.
-KINDS = ('supply', 'ground', 'io_supply', 'input', 'output', 'bidirectional', 'open_drain', 'analog',
-         'rf', 'clock', 'enable', 'reference', 'no_connect', 'exposed_pad', 'mechanical', 'other')
-DIRECTIONS = ('higher', 'lower', 'match')
-# The ratings that decide each kind of part: name -> (unit, which way is better). Other parts
-# (ICs, connectors, LEDs) take the ratings she names, each with its unit and direction.
-SPECS = {
-    'mosfet': {'polarity': ('', 'match'), 'channels': ('', 'match'), 'vds': ('V', 'higher'),
-               'vgs_max': ('V', 'higher'), 'vth_max': ('V', 'lower'), 'rds_on': ('mOhm', 'lower'),
-               'id': ('A', 'higher'), 'qg': ('nC', 'lower'), 'height': ('mm', 'lower')},
-    'diode': {'vr': ('V', 'higher'), 'if': ('A', 'higher'), 'vf': ('V', 'lower'), 'ir': ('uA', 'lower'),
-              'height': ('mm', 'lower')},
-    'crystal': {'frequency': ('MHz', 'match'), 'load_capacitance': ('pF', 'match'),
-                'tolerance': ('ppm', 'lower'), 'stability': ('ppm', 'lower'), 'esr': ('Ohm', 'lower')},
-    'inductor': {'inductance': ('uH', 'match'), 'tolerance': ('%', 'lower'), 'isat': ('A', 'higher'),
-                 'irated': ('A', 'higher'), 'dcr': ('mOhm', 'lower'), 'height': ('mm', 'lower')},
-    'resistor': {'resistance': ('Ohm', 'match'), 'tolerance': ('%', 'lower'), 'power': ('W', 'higher'),
-                 'tcr': ('ppm', 'lower')},
-    'capacitor': {'capacitance': ('uF', 'match'), 'dielectric': ('', 'match'), 'voltage': ('V', 'higher'),
-                  'tolerance': ('%', 'lower')},
-    'thermistor': {'resistance': ('Ohm', 'match'), 'b_value': ('K', 'match'), 'tolerance': ('%', 'lower')},
-}
-CATEGORIES = tuple(SPECS) + ('ic', 'connector', 'led', 'switch', 'antenna', 'other')
+# What a pin is, the ratings that decide each kind of part and the categories: in the contracts,
+# read by this comparison and by the kicad tool's own description (PR #259 review: the description
+# kept a hand-made copy).
+from alx.contracts.kicad import CATEGORIES, DIRECTIONS, KINDS, SPECS  # noqa: E402,F401
 # A must-match rating within this share is the same (rounding between datasheets).
 MATCH_SHARE = 0.005
 

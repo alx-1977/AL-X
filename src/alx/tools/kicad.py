@@ -2,6 +2,7 @@
 from dataclasses import replace
 from enum import Enum
 
+from alx.contracts.kicad import CATEGORIES as PART_CATEGORIES, KINDS as PIN_KINDS, SPECS as RATING_SPECS
 from alx.contracts import (
     CapabilityDefinition, CapabilityResult, CapabilityResultState,
     SideEffect, StructuredSchema, ValueKind,
@@ -640,9 +641,10 @@ PART_FACTS = CapabilityDefinition('part_facts',
     'capacitor or thermistor uses these names and units: %s; any other part names its own ratings, each '
     'with better (higher, lower or match). A FireFli passive may keep its specs (kept under its MPN). Read '
     'each part\'s datasheet on its own, never beside the part it may replace.' % (
-        'supply, ground, io_supply, input, output, bidirectional, open_drain, analog, rf, clock, enable, reference, no_connect, exposed_pad, mechanical, other',
-        'mosfet, diode, crystal, inductor, resistor, capacitor, thermistor, ic, connector, led, switch, antenna, other',
-        'mosfet: polarity, channels, vds (V), vgs_max (V), vth_max (V), rds_on (mOhm), id (A), qg (nC), height (mm); diode: vr (V), if (A), vf (V), ir (uA), height (mm); crystal: frequency (MHz), load_capacitance (pF), tolerance (ppm), stability (ppm), esr (Ohm); inductor: inductance (uH), tolerance (%), isat (A), irated (A), dcr (mOhm), height (mm); resistor: resistance (Ohm), tolerance (%), power (W), tcr (ppm); capacitor: capacitance (uF), dielectric, voltage (V), tolerance (%); thermistor: resistance (Ohm), b_value (K), tolerance (%)'),
+        ', '.join(PIN_KINDS), ', '.join(PART_CATEGORIES),
+        '; '.join('%s: %s' % (kind, ', '.join('%s (%s)' % (name, unit) if unit else name
+                                              for name, (unit, _better) in specs.items()))
+                  for kind, specs in RATING_SPECS.items())),
     obj({'part': S, 'source': S, 'aliases': array(S), 'description': S, 'category': S,
          'specs': array(obj({'name': S, 'value': StructuredSchema(ValueKind.ANY), 'unit': S, 'condition': S,
                              'page': I, 'better': S}, ('name', 'value', 'page'))),

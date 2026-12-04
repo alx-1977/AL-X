@@ -38,6 +38,10 @@ FACTS = (
     ("the order of references", r"^def (ref_order|_ref_key)\b", "providers/kicad_library_parts.py"),
     ("the placed parts of a project", r"^def (placed_parts|_placed_parts|_non_library_parts|off_library_parts)\b"
      r"|\\n\\t\\\(symbol\\n\\t\\t\\\(lib_id", "providers/kicad_swap.py"),
+    ("the ratings that decide each kind of part", r"['\"]mosfet['\"]\s*:\s*\{|vgs_max \(V\)", "contracts/kicad.py"),
+    ("the kinds of pin", r"['\"]supply['\"],\s*['\"]ground['\"],\s*['\"]io_supply['\"]|supply, ground, io_supply",
+     "contracts/kicad.py"),
+    ("the scripts that swap parts", r"^def (schematic_script|board_script)\w*\(", "providers/kicad_swap.py"),
     ("the part_facts fields that save facts", r"['\"]pins['\"],\s*['\"]notes['\"],\s*['\"]aliases['\"]",
      "contracts/kicad.py"),
 )

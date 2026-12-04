@@ -141,25 +141,6 @@ def bom_rows(kicad_bom: str) -> list[dict]:
     return rows
 
 
-def pin_table(original: Mapping[str, Mapping], substitute: Mapping[str, Mapping]) -> tuple[list[dict], list[str]]:
-    """Both parts' pins side by side, each marked same or check, and the pin numbers only one
-    part has (any such pin means it is not a drop-in)."""
-    def words(pin):
-        return re.sub(r'[^0-9a-z]', '', str((pin or {}).get('name', '')).casefold())
-
-    def order(number):
-        return [(0, int(p)) if p.isdigit() else (1, p) for p in re.split(r'(\d+)', str(number)) if p]
-    rows, odd = [], []
-    for number in sorted(set(original) | set(substitute), key=order):
-        a, b = original.get(number), substitute.get(number)
-        if a is None or b is None:
-            odd.append(number)
-        rows.append({'pin': number, 'original': ' | '.join(str(v) for v in ((a or {}).get('name'), (a or {}).get('function')) if v),
-                     'substitute': ' | '.join(str(v) for v in ((b or {}).get('name'), (b or {}).get('function')) if v),
-                     'same': a is not None and b is not None and words(a) == words(b)})
-    return rows, odd
-
-
 _RATING = re.compile(r'^\d+(?:\.\d+)?(?:p|n|u|µ|m|k|M)?(H|F|Hz|Ω|V|A)$')
 
 
@@ -413,4 +394,4 @@ def eco_csv(placed: list[dict]) -> str:
 
 __all__ = ['JLC_SEARCH', 'SPARE_MINIMUM', 'SPARE_PERCENT', 'StockError', 'alternatives', 'bom_rows', 'candidates',
            'eco_csv', 'search_words',
-           'eco_markdown', 'jlc_lookup', 'jlc_search', 'needed', 'next_alternative', 'pin_table', 'place', 'placed_bom']
+           'eco_markdown', 'jlc_lookup', 'jlc_search', 'needed', 'next_alternative', 'place', 'placed_bom']

@@ -19,7 +19,7 @@ from alx.contracts import SideEffect  # noqa: E402
 from alx.contracts.capabilities import arguments_match  # noqa: E402
 from alx.providers.kicad import KiCadError, KiCadProvider  # noqa: E402
 from alx.providers.kicad_stock import (alternatives, bom_rows, eco_markdown, jlc_lookup, needed,  # noqa: E402
-                                       next_alternative, pin_table, place, placed_bom)
+                                       next_alternative, place, placed_bom)
 from alx.tools.kicad import DEFINITION, FREE_WHEN  # noqa: E402
 
 
@@ -82,11 +82,6 @@ class PlacementOrder(unittest.TestCase):
         live = {"C1": listing("C1", 30, loss=10)}
         self.assertEqual(place([line("C1", quantity=2)], 10, live.get)[0]["source"], "primary")
 
-    def test_a_drop_in_with_a_pin_only_one_part_has_is_not_one(self) -> None:
-        table, odd = pin_table({"1": {"name": "G"}, "2": {"name": "S"}, "3": {"name": "D"}},
-                               {"1": {"name": "G"}, "2": {"name": "Source"}, "4": {"name": "D"}})
-        self.assertEqual(odd, ["3", "4"])
-        self.assertEqual([row["same"] for row in table], [True, False, False, False])
 
 
 class LibraryAlternatives(unittest.TestCase):

@@ -159,15 +159,10 @@ def schematic_refs(placed: dict, refs: list[str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def schematic_script(refs: list[str], part: str) -> str:
-    """Each named symbol becomes `part` where it stands; a pin that moved is joined back by a wire
-    from where it was, so every connection stays (a FireFli R or C lands on the same points)."""
-    return schematic_script_many({ref: part for ref in refs})
-
-
 def schematic_script_many(parts: dict[str, str]) -> str:
-    """Each named symbol becomes its own part where it stands, as schematic_script, in one edit
-    (P0026: 156 resistors and capacitors in 24 groups)."""
+    """Each named symbol becomes its part where it stands, all in one edit (P0026: 156 resistors and
+    capacitors in 24 groups); a pin that moved is joined back by a wire from where it was, so every
+    connection stays, and a two-pin part sits centred between the old pin ends."""
     return '''import json
 parts, done, joined = %r, [], []
 for name in sheets():
@@ -200,27 +195,10 @@ print(json.dumps({"swapped": done, "joined": joined}))
 ''' % (dict(sorted(parts.items())),)
 
 
-def board_script(refs: list[str], footprint: str, fields: dict[str, str], keep: tuple = ()) -> str:
-    """Each named footprint becomes `footprint` in its place, every pad keeping its net, with the
-    new part's fields; refs in keep already have the footprint and take only the fields. The zones
-    are poured again."""
-    return '''import json
-board, unconnected = load(), {}
-for ref in %r:
-    if ref not in %r:
-        got = replace_part(board, ref, %r)
-        if got["unconnected"]:
-            unconnected[ref] = got["unconnected"]
-    for name, value in %r.items():
-        set_field(board, ref, name, value)
-refill(board)
-save(board)
-print(json.dumps({"unconnected": unconnected}))
-''' % (sorted(refs), sorted(keep), footprint.replace(':', '/', 1), fields)
-
-
 def board_script_many(groups: list[tuple[list[str], str, dict[str, str], tuple]]) -> str:
-    """board_script for several groups (refs, footprint, fields, keep) in one edit, poured once."""
+    """Each group (refs, footprint, fields, keep) takes its footprint in place, every pad keeping its
+    net, with the new part's fields; refs in keep already have the footprint and take only the fields.
+    All in one edit, the zones poured once."""
     return '''import json
 board, unconnected = load(), {}
 for refs, keep, footprint, fields in %r:
@@ -242,6 +220,5 @@ def board_fields(fields: dict[str, str]) -> dict[str, str]:
             if name not in NOT_ON_BOARD and not name.startswith(('ki_', 'Sim.'))}
 
 
-__all__ = ['board_fields', 'board_script', 'board_script_many', 'off_library_parts', 'placed_parts',
-           'schematic_script_many', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs',
-           'schematic_script', 'symbol_changes']
+__all__ = ['board_fields', 'board_script_many', 'off_library_parts', 'placed_parts',
+           'schematic_script_many', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs', 'symbol_changes']
