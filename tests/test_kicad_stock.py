@@ -43,6 +43,13 @@ class PlacementOrder(unittest.TestCase):
         self.assertEqual([entry["source"] for entry in placed], ["alternative", "short"])
         self.assertEqual(placed[1]["tried"][-1]["given_to_other_lines"], 60)
 
+    def test_a_lines_own_primary_is_held_for_it_first(self) -> None:
+        """Local review: line 1 fell back to line 2's primary and left line 2 short."""
+        live = {"C1000": listing("C1000", 0, loss=0), "C2000": listing("C2000", 100, loss=0)}
+        placed = place([line("C1000", ("R1",), quantity=1, alts=[{"lcsc": "C2000", "mpn": "", "manufacturer": ""}]),
+                        line("C2000", ("R2",), quantity=1)], 55, live.get)
+        self.assertEqual([entry["source"] for entry in placed], ["short", "primary"])
+
     def test_primary_then_alternative_then_drop_in_then_left_out(self) -> None:
         live = {"C1": listing("C1", 1000), "C2": listing("C2", 0), "C3": listing("C3", 500),
                 "C4": listing("C4", 0), "C5": listing("C5", 0), "C6": listing("C6", 900),

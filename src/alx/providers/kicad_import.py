@@ -127,20 +127,26 @@ def _dielectric(fields: dict[str, str]) -> str | None:
     return None
 
 
-def _tolerance(fields: dict[str, str]) -> float | None:
+def _tolerance(fields: dict[str, str], amount: float) -> float | None:
+    """The tolerance the drawing asks for, in percent; '±0.25pF' on a capacitor as its share of the value."""
     for name, value in fields.items():
         if re.search(r'(?i)toleran', name):
-            match = re.search(r'(\d+(?:\.\d+)?)\s*%', value)
-            if match:
-                return float(match.group(1))
+            found = _as_percent(value, amount)
+            if found is not None:
+                return found
     return None
 
 
 
 def _tolerance_percent(row: dict[str, str], amount: float) -> float | None:
-    """A catalogue row's tolerance in percent: '±1%' is 1; a C0G part's '±0.25 pF' is that share of its
-    value (amount, in pF). None when the row does not state one."""
-    given = str(row.get('Tolerance', '')).strip().lstrip('±')
+    """A catalogue row's tolerance in percent (see _as_percent)."""
+    return _as_percent(row.get('Tolerance', ''), amount)
+
+
+def _as_percent(text: str, amount: float) -> float | None:
+    """A tolerance in percent: '±1%' is 1; a C0G part's '±0.25 pF' is that share of its value (amount,
+    in pF). None when none is stated."""
+    given = str(text or '').strip().lstrip('±+/-').strip()
     number = _number(given)
     if number is None:
         return None
@@ -173,7 +179,7 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
             continue
         kind, amount, size = found
         fields = part['fields']
-        key = (kind, amount, size, _voltage(fields), _dielectric(fields), _tolerance(fields))
+        key = (kind, amount, size, _voltage(fields), _dielectric(fields), _tolerance(fields, amount))
         groups.setdefault(key, []).append(ref)
         asks[key] = {'value': _value(fields), 'size': size}
     swaps, unmatched = [], []
@@ -220,7 +226,8 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
                 continue
         if not fits:
             asked['needs'] = ('no FireFli capacitor of this value and size%s: add one with add_passive from '
-                              'find_part\'s JLC candidates' % (' meeting its rating' if rated is not None or dielectric
+                              'find_part\'s JLC candidates' % (' meeting its rating, dielectric and tolerance'
+                                                               if rated is not None or dielectric or tolerance is not None
                                                                else '') if kind == 'C'
                               else 'no FireFli resistor of this value and size%s in the library' % (
                                   ' and tolerance' if tolerance is not None else ''))

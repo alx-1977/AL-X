@@ -81,7 +81,10 @@ class PartChanges(unittest.TestCase):
         found = board_changes(BOARD, moved)
         self.assertEqual(found["moved"], [{"ref": "R1", "was": [10.0, 20.0], "now": [11.0, 20.0]}])
         self.assertEqual(found["model"][0]["ref"], "C1")
-        self.assertEqual(found["copper"], {"via": {"was": 1, "now": 2}})
+        self.assertEqual(found["copper"], {"via": {"added": 1}})
+        # A reroute that keeps the counts still shows (local review of PR #259).
+        wider = BOARD.replace("(start 10 20) (end 13 24) (width 0.2)", "(start 10 20) (end 13 24) (width 0.3)")
+        self.assertEqual(board_changes(BOARD, wider)["copper"], {"track": {"changed": 1}})
         self.assertEqual(board_changes(BOARD, BOARD), {})
 
 

@@ -236,5 +236,23 @@ class JudgedAndSearched(unittest.TestCase):
         self.assertEqual([c["lcsc"] for c in found], ["C5364067", "C5760300", "C1"])
         self.assertEqual((found[0]["builds"], found[0]["same_package"], found[2]["same_package"]), (100, True, False))
 
+
+class ChangeOrderPins(unittest.TestCase):
+    def test_a_replaced_ic_shows_its_pin_table_without_a_firmware_answer(self):
+        """PR #259 local review: the change order showed no pin table for a replaced IC."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve()
+            root = folder / "FireFli-KiCad-Lib"
+            for part, data in (("MCP2561", MCP2561), ("MCP2562", MCP2562)):
+                save(root, part, source="ds.pdf", category="ic",
+                     pins=[dict(number=n, page=1, **p) for n, p in data["pins"].items()])
+            settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder)}, folder / "storage")
+            provider = KiCadProvider(settings, lambda exe, args: None)
+            provider._firefli_library = lambda: root
+            table = provider._pin_table("MCP2561", "MCP2562")
+            self.assertEqual(len(table["pins"]), 8)
+            self.assertTrue(any("pin 5" in line for line in table["pin_differences"]))
+            self.assertIn("not_compared", provider._pin_table("MCP2561", "NOT-KEPT"))
+
 if __name__ == "__main__":
     unittest.main()

@@ -241,7 +241,17 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
 
     def left(code, info):
         return info['stock'] - taken.get(code, 0)
-    for line in lines:
+    # Each line's own primary is held for it first, then alternatives share what is left (local
+    # review: a line falling back to another line's primary used up that line's stock).
+    holds = set()
+    for number, line in enumerate(lines):
+        info = live.get(line['lcsc']) if LCSC.fullmatch(line['lcsc']) else None
+        if info:
+            enough = needed(line['quantity'], boards, info.get('loss'))
+            if left(line['lcsc'], info) >= enough:
+                taken[line['lcsc']] = taken.get(line['lcsc'], 0) + enough
+                holds.add(number)
+    for number, line in enumerate(lines):
         need = needed(line['quantity'], boards, (live.get(line['lcsc']) or {}).get('loss'))
         original = dict(line.get('original') or {}, lcsc=line['lcsc'])
         entry = {'refs': line['refs'], 'value': line['value'], 'footprint': line['footprint'],
@@ -260,10 +270,13 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
         for source, code, named in candidates:
             info = live.get(code)
             enough = needed(line['quantity'], boards, info.get('loss')) if info else need
+            given = taken.get(code, 0) - (enough if source == 'primary' and number in holds else 0)
             entry['tried'].append({'source': source, 'lcsc': code, 'stock': info['stock'] if info else None,
-                                   'need': enough, **({'given_to_other_lines': taken[code]} if taken.get(code) else {})})
-            if info and left(code, info) >= enough:
-                taken[code] = taken.get(code, 0) + enough
+                                   'need': enough, **({'given_to_other_lines': given} if given else {})})
+            fits = number in holds if source == 'primary' else bool(info) and left(code, info) >= enough
+            if fits:
+                if source != 'primary':
+                    taken[code] = taken.get(code, 0) + enough
                 entry['need'] = enough
                 entry['placed'] = dict(info, mpn=named.get('mpn') or info['mpn'],
                                        manufacturer=named.get('manufacturer') or info['manufacturer'])

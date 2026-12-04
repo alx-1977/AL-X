@@ -2836,6 +2836,23 @@ class KiCadProvider:
                 'summary': {'lines': len(placed), 'counts': counts, 'changed': changed[:60],
                             'pins': pins, 'undecided': undecided}}
 
+    def _pin_table(self, original, replacement):
+        """Both parts' pins side by side from their kept facts, for a change order: compare_parts' own
+        pin comparison, with no ratings or firmware question needed (PR #259 review: the order showed
+        no pin table for an IC, and guessed passives from the reference letter)."""
+        from alx.providers.kicad_compare import _pins
+        from alx.providers.kicad_facts import find
+        try:
+            library = self._firefli_library()
+        except KiCadError:
+            return {'not_compared': 'the FireFli library is not set up in KiCad'}
+        held = [find(library, name) for name in (original, replacement)]
+        missing = [name for name, found in zip((original, replacement), held) if found is None or not found[1].get('pins')]
+        if missing:
+            return {'not_compared': 'no pins kept for %s (part_facts keeps them from the datasheet)' % ' and '.join(missing)}
+        rows, differ, unknown = _pins(held[0][1]['pins'], held[1][1]['pins'], {})
+        return {'pins': rows, 'pin_differences': differ, **({'kinds_not_kept': unknown} if unknown else {})}
+
     def _closeness(self, original, candidate, is_passive=False, same_function=None, firmware=None):
         """How close a candidate is to the original part, from both parts' kept facts (1 Dec 2026)."""
         from alx.providers.kicad_compare import CompareError, compare
@@ -4710,7 +4727,13 @@ class KiCadProvider:
                              and entry[2] == name), None)
                 if same is not None:
                     # One part named twice in a call is one library part (PR #259 review: two entries
-                    # made two symbols of one name and wrote one footprint twice).
+                    # made two symbols of one name and wrote one footprint twice). Two part numbers that
+                    # make one library name (ABC/1 and ABC_1) are two parts, never merged.
+                    if same[0]['mpn'].strip() != item['mpn'].strip():
+                        refused.append({'part': item['mpn'], 'refs': refs, 'why': '%s and %s make the same library '
+                                        'name %s: take them in separate calls once one is renamed' % (
+                                            same[0]['mpn'], item['mpn'], name)})
+                        continue
                     why = same_drawing(project, same[1] + refs)
                     if why:
                         refused.append({'part': item['mpn'], 'refs': refs, 'why': 'named twice in this call '
@@ -4983,12 +5006,7 @@ class KiCadProvider:
                 was, now = change['before'].get('mpn'), change['after'].get('mpn')
                 if not was or not now or was == now:
                     continue
-                try:
-                    compared = self._closeness(was, now, is_passive=change['ref'][:1] in ('R', 'C', 'L'))
-                    change['pins'] = {'tier': compared.get('tier'), 'pins': compared.get('pins'),
-                                      'differences': compared.get('pin_differences') or compared.get('differences')}
-                except KiCadError as error:
-                    change['pins'] = {'not_compared': (error.recovery or {}).get('detail', str(error))}
+                change['pins'] = self._pin_table(was, now)
             order = {
                 'work_copy_revision': revision, 'project': str(meta['source']),
                 'parts': changes[:300], 'parts_total': len(changes), 'library_parts': library_parts,

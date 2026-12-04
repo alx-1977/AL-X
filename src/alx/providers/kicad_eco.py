@@ -118,6 +118,10 @@ def _model_present(footprint_text: str, library_root: Path) -> tuple[bool, str]:
     return False, '3D model (%s not found)' % models[0]
 
 
+COPPER_KINDS = ('track', 'arc', 'via', 'zone')
+SHOWN_BOARD_CHANGES = 60
+
+
 def board_changes(original_text: str, copy_text: str) -> dict:
     """What changed on the board itself, part by part, beside the schematic: footprints moved, turned,
     flipped, made not fitted, given another footprint or another 3D model; and the copper counts
@@ -135,11 +139,11 @@ def board_changes(original_text: str, copy_text: str) -> dict:
         return found, models
 
     def copper(board_text):
-        kinds: dict[str, int] = {}
-        for o in board_index(board_text)['objects']:
-            if o['kind'] in ('track', 'arc', 'via', 'zone'):
-                kinds[o['kind']] = kinds.get(o['kind'], 0) + 1
-        return kinds
+        """Each piece of copper by its address, with what defines it: a reroute or a width change
+        shows even when the counts stay the same (local review of PR #259)."""
+        return {o['id']: {k: v for k, v in o.items() if k not in ('id', 'length')}
+                for o in board_index(board_text)['objects'] if o['kind'] in COPPER_KINDS and o.get('id')}
+
     (old, old_models), (new, new_models) = parts(original_text), parts(copy_text)
     out: dict = {'moved': [], 'turned': [], 'flipped': [], 'footprint': [], 'fitted': [], 'model': []}
     for ref in sorted(set(old) & set(new), key=ref_order):
@@ -159,8 +163,20 @@ def board_changes(original_text: str, copy_text: str) -> dict:
     out['added'] = sorted(set(new) - set(old), key=ref_order)
     out['removed'] = sorted(set(old) - set(new), key=ref_order)
     was, now = copper(original_text), copper(copy_text)
-    out['copper'] = {kind: {'was': was.get(kind, 0), 'now': now.get(kind, 0)}
-                     for kind in sorted(set(was) | set(now)) if was.get(kind, 0) != now.get(kind, 0)}
+    tally: dict[str, dict[str, int]] = {}
+    for key in set(was) | set(now):
+        kind = (now.get(key) or was.get(key))['kind']
+        change = 'added' if key not in was else 'removed' if key not in now else (
+            'changed' if was[key] != now[key] else None)
+        if change:
+            tally.setdefault(kind, {}).setdefault(change, 0)
+            tally[kind][change] += 1
+    out['copper'] = {kind: tally[kind] for kind in sorted(tally)}
+    # A whole board moved lists every footprint: the first SHOWN_BOARD_CHANGES of each, and how many.
+    for key, items in list(out.items()):
+        if isinstance(items, list) and len(items) > SHOWN_BOARD_CHANGES:
+            out[key] = items[:SHOWN_BOARD_CHANGES]
+            out[key + '_more'] = len(items) - SHOWN_BOARD_CHANGES
     return {key: value for key, value in out.items() if value}
 
 

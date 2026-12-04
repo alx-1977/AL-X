@@ -463,8 +463,8 @@ class BoardAgentTests(unittest.TestCase):
                       {"action": "edit", "result": {"work_copy_id": "w" * 32, "work_copy_revision": "r"}})
             return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
                 item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED, values))
-        stretch = [call({"action": "edit"}), call({"action": "edit"}), call({"action": "edit"}),
-                   report("blocked", "schematic")]
+        # Reporting straight after the last call, before any refusal, is out of calls too (local review).
+        stretch = [call({"action": "edit"}), call({"action": "edit"}), report("blocked", "schematic")]
         agent = BoardJobAgent(SessionModel(stretch * 2), dispatch, (KICAD,), Path(self.folder.name))
         job = agent.work(job_id=None, brief="Clean up.", message=None, max_calls=2)["job_id"]
         second = agent.work(job_id=job, brief=None, message="carry on", max_calls=2)

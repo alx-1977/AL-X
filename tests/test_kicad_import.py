@@ -53,6 +53,10 @@ class Values(unittest.TestCase):
         self.assertEqual(ki.size_of("lib:MY_0603", {}), "0603")
         self.assertEqual(ki.size_of("lib:CAPC1608X90N", {}), "0603")
         self.assertEqual(ki.size_of("lib:FP-RAD-TH-D_18", {}), None)
+        # A tolerance in pF, on the drawing or in the catalogue, is its share of the value (local review).
+        self.assertAlmostEqual(ki._tolerance({"TOLERANCE": "±0.25pF"}, 22), 0.25 / 22 * 100)
+        self.assertAlmostEqual(ki._tolerance_percent({"Tolerance": "±5%"}, 22), 5)
+        self.assertIsNone(ki._tolerance_percent({"Tolerance": "jumper"}, 0))
 
 
 class Sheets(unittest.TestCase):
@@ -258,9 +262,13 @@ class P0026Replay(unittest.TestCase):
                 # The same part named again for its other reference: one library part (PR #259 review).
                 {"refs": ["F2"], "library": "Misc", "mpn": "MF-RX300/72-0", "manufacturer": "Bourns",
                  "description": "PTC resettable fuse, 72 V, 3 A hold",
-                 "datasheet": "https://www.bourns.com/docs/product-datasheets/mfrx72.pdf", "lcsc": ""}])
+                 "datasheet": "https://www.bourns.com/docs/product-datasheets/mfrx72.pdf", "lcsc": ""},
+                # Another part number making the same library name is refused, never merged (local review).
+                {"refs": ["F2"], "library": "Misc", "mpn": "MF-RX300_72-0", "manufacturer": "Bourns",
+                 "description": "x", "datasheet": "x", "lcsc": ""}])
             taken = _plain(taken.values)
-            self.assertEqual(taken["refused"], [])
+            self.assertEqual([item["part"] for item in taken["refused"]], ["MF-RX300_72-0"])
+            self.assertIn("same library name", taken["refused"][0]["why"])
             parts = {item["part"]: item for item in taken["taken"]}
             self.assertTrue(parts["FireFli_ICs:MCP2561FDT-E_SN"]["complete"])
             # No LCSC number: listed for him, never a substitute chosen (procedure 4.6).

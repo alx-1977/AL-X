@@ -60,7 +60,8 @@ REPORT_GRACE = 2
 # Actions whose work copy is a copy of the FireFli library, never the job's board copy (P0026
 # rerun: after copy_library the journal named the library copy as the job's copy, so the next
 # stretch was pointed at it and the stretch's check measured nothing).
-LIBRARY_ACTIONS = ("copy_library", "add_part", "add_passive", "save_library", "set_model", "take_import_parts")
+LIBRARY_ACTIONS = ("copy_library", "add_part", "add_passive", "save_library", "set_model", "take_import_parts",
+                   "add_alternative")
 
 
 def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
@@ -648,7 +649,8 @@ class BoardJobAgent(MechanicalWorker):
                     # The stretch ends here: the next starts fresh from the journal. A report made after
                     # the calls ran out says so, for the progress check (PR #259 review).
                     self._abandon()
-                    journal["events"].append({"report": report, **({"calls_exhausted": True} if grace else {})})
+                    journal["events"].append({"report": report,
+                                              **({"calls_exhausted": True} if len(calls) >= max_calls else {})})
                     return self._finish(job_id, journal, calls, {"status": report["status"], "report": report})
                 if len(calls) >= max_calls:
                     # Out of calls, the stretch may still report, and nothing else: every other call is
