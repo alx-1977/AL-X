@@ -607,7 +607,8 @@ FIND_PART = CapabilityDefinition('find_part',
     'reference letter ("Capacitors", "R", "IC"). count 0 means the part is not in the library yet; '
     'for a capacitor value and chip size (0402-1812) jlc_candidates then lists what JLC stocks under his '
     'brand rule (Taiyo Yuden X5R/X7R, YAGEO C0G) with ratings, LCSC number and stock as of '
-    'jlc_catalogue_date: choose one and add_passive it.',
+    'jlc_catalogue_date: choose one and add_passive it. When those hold nothing, search_jlc for a '
+    'replacement of any brand and offer him the closest.',
     obj({'query': S, 'value': S, 'package': S, 'kind': S, 'limit': I}, ()),
     obj({'count': I, 'parts': array(MAP), 'truncated': B, 'library': S, 'hint': S,
          'jlc_candidates': array(MAP), 'jlc_catalogue_date': S},
@@ -615,11 +616,19 @@ FIND_PART = CapabilityDefinition('find_part',
     SideEffect.NONE, FAILURES)
 
 ADD_PASSIVE = CapabilityDefinition('add_passive',
-    'Add a capacitor from find_part\'s jlc_candidates to a copy_library work copy of the FireFli library, '
-    'in one call: its line in the library generator, its LCSC number, then the generator and KiCad\'s '
-    're-save, as the library\'s build does. mpn is the exact part number. No datasheet reading or code '
-    'reading is needed. Then save_library the copy (no approval), and swap_part.',
-    obj({'work_copy_id': S, 'mpn': S}),
+    'Add a capacitor or resistor to a copy_library work copy of the FireFli library, in one call, on the '
+    'library\'s existing footprint and symbol for its size: its entry in the library generator, its LCSC '
+    'number, then the generator and KiCad\'s re-save, as the library\'s build does. Give the part\'s data as '
+    'looked up on its JLC listing (search_jlc) and its datasheet, never worked out from the part number: '
+    'kind (capacitor or resistor), mpn, manufacturer, size (e.g. 1206), value as the schematic shows it '
+    '(100n, 4k7), tolerance (e.g. ±10%), voltage (rated), datasheet (URL), lcsc and jlc_library; a '
+    'capacitor adds capacitance (e.g. 100nF) and dielectric (X7R, C0G...), optionally thickness; a '
+    'resistor adds resistance (e.g. 4.7kΩ) and power (e.g. 1/4 W), optionally tcr and series. His ranges '
+    '(find_part\'s jlc_candidates) come first; a part outside them is one he named or chose. Then '
+    'save_library the copy (no approval), and swap_part.',
+    obj({'work_copy_id': S, 'kind': S, 'mpn': S, 'manufacturer': S, 'size': S, 'value': S, 'capacitance': S,
+         'resistance': S, 'tolerance': S, 'voltage': S, 'dielectric': S, 'power': S, 'thickness': S, 'tcr': S,
+         'series': S, 'datasheet': S, 'lcsc': S, 'jlc_library': S}, ('work_copy_id', 'kind', 'mpn')),
     obj({'symbol': S, 'footprint': S, 'part': MAP, 'lcsc': S, 'jlc_library': S, 'stock': I,
          'work_copy_id': S, 'work_copy_revision': S, 'next': S}),
     SideEffect.NONE, FAILURES)

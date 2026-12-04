@@ -616,6 +616,13 @@ def flat_symbol(text, tree, node, name, ancestors=()):
 NETLIST_VERSION = 3
 
 
+# His brand ranges come first; when they hold nothing, a replacement of any brand is offered
+# rather than a dead end (Friedl, 4 Dec 2026).
+REPLACEMENT_HINT = ('A resistor or capacitor his ranges do not hold: search_jlc for in-stock parts of the '
+                    'same value and size (any brand, ratings the same or better), offer him the closest, '
+                    'and add_passive the one he names with its data from its listing and datasheet.')
+
+
 class KiCadProvider:
     # Set by the runtime: where drawings for looking go, and how KiCad's own
     # windows are opened and the screen captured (open_in_kicad).
@@ -1056,7 +1063,7 @@ class KiCadProvider:
                 row['facts_kept'] = True  # part_facts gives them; no datasheet reading needed for those
         if not found['count']:
             found['hint'] = ('not in the FireFli library: a new part is created in a copy_library work copy '
-                             'from its datasheet, then used by its exact name')
+                             'from its datasheet, then used by its exact name. ' + REPLACEMENT_HINT)
             offered = self._jlc_capacitors(arguments)
             if offered is not None:
                 found.update(offered)
@@ -1064,6 +1071,8 @@ class KiCadProvider:
                                  'for it under his brand rule: choose one (same or better dielectric, voltage '
                                  'and tolerance than the part it replaces) and add_passive it to a copy_library '
                                  'work copy; write that back with his approval, then swap_part')
+                if not offered.get('jlc_candidates'):
+                    found['hint'] = REPLACEMENT_HINT
         return found
 
     def _jlc_capacitors(self, arguments):
@@ -1089,16 +1098,28 @@ class KiCadProvider:
         return {'jlc_candidates': listed, 'jlc_catalogue_date': catalogue_date(cache)}
 
     def add_passive(self, arguments):
-        """A capacitor from JLC's catalogue into a copy_library work copy, through the library's own
-        generator: its line in generator/capacitors.py, its LCSC number in generator/lcsc.csv, then the
-        generator and KiCad's re-save, exactly as build.sh does (26 Nov 2026)."""
-        from alx.providers.kicad_passives import CACHE, CHIP_METRIC, decode, jlc_listing, with_entry, with_lcsc_row
-        mpn = str(arguments.get('mpn') or '').strip()
-        part = decode(mpn)
-        if part is None:
-            raise KiCadError('arguments_unusable', {'detail': '%r is not a Taiyo Yuden X5R/X7R or YAGEO CC C0G '
-                                                    'part number in 0402-1812: take one from find_part\'s '
-                                                    'jlc_candidates' % mpn})
+        """A capacitor or resistor into a copy_library work copy, from its data as looked up (its JLC
+        listing and datasheet), through the library's own generator: the part's entry beside the
+        others of its kind on the size's existing footprint and symbol, its LCSC number in
+        generator/lcsc.csv, then the generator and KiCad's re-save, as build.sh does. Nothing is
+        worked out from the part number (Friedl, 4 Dec 2026: "look up the part, do not deduce")."""
+        from alx.providers.kicad_library_parts import jlc_label, part_name
+        from alx.providers.kicad_passives import (CACHE, CAPACITOR_FIELDS, CHIP_METRIC, RESISTOR_FIELDS,
+                                                  capacitor_entry, jlc_listing, resistor_entry, with_entry,
+                                                  with_lcsc_row)
+        kind = str(arguments.get('kind') or 'capacitor').strip().casefold()
+        if kind not in ('capacitor', 'resistor'):
+            raise KiCadError('arguments_unusable', {'detail': 'kind: capacitor or resistor'})
+        needed = CAPACITOR_FIELDS if kind == 'capacitor' else RESISTOR_FIELDS
+        part = {key: str(value).strip() for key, value in plain(arguments).items()
+                if key not in ('work_copy_id', 'kind') and value is not None}
+        missing = [key for key in needed if not part.get(key)]
+        if missing:
+            raise KiCadError('arguments_unusable', {'detail': 'look these up on the part\'s JLC listing '
+                                                    '(search_jlc) and datasheet, then call again: %s'
+                                                    % ', '.join(missing)})
+        library = 'FireFli_Capacitors' if kind == 'capacitor' else 'FireFli_Resistors'
+        size, mpn = part['size'], part['mpn']
         with self._locked(arguments['work_copy_id']):
             root, meta = self._load(arguments['work_copy_id'])
             if not meta.get('library'):
@@ -1106,18 +1127,40 @@ class KiCadProvider:
             if meta.get('taint'):
                 raise KiCadError('work_copy_tainted')
             project = root / 'project'
-            generator = project / 'generator' / 'capacitors.py'
+            generator = project / 'generator' / ('%ss.py' % kind)
             table = project / 'generator' / 'lcsc.csv'
             if not generator.is_file() or not table.is_file():
                 raise KiCadError('arguments_unusable', {'detail': 'this copy is not the FireFli library (no '
-                                                        'generator/capacitors.py and generator/lcsc.csv)'})
-            listing = jlc_listing(self._firefli_library() / CACHE, mpn, part['manufacturer'])
-            if listing is None:
-                raise KiCadError('arguments_unusable', {'detail': 'JLC lists %s not once in its catalogue: take one '
-                                                        'from find_part\'s jlc_candidates' % mpn})
+                                                        'generator/%s and generator/lcsc.csv)' % generator.name})
+            if re.search(r'\(symbol "%s"' % re.escape(part_name(mpn)),
+                         (project / 'symbols' / (library + '.kicad_sym')).read_text(encoding='utf-8')):
+                raise KiCadError('arguments_unusable', {'detail': '%s is already in the library as %s:%s: '
+                                                        'use it' % (mpn, library, part_name(mpn))})
+            # The size's footprint and symbol already exist; the new part is drawn on them.
+            footprint = '%s_%s_%sMetric' % (kind[0].upper(), size, CHIP_METRIC.get(size, ''))
+            if not (project / 'footprints' / (library + '.pretty') / (footprint + '.kicad_mod')).is_file():
+                have = sorted(path.stem for path in (project / 'footprints' / (library + '.pretty')).glob('*.kicad_mod'))
+                raise KiCadError('arguments_unusable', {
+                    'detail': 'the library has no %s %s footprint (it has %s): take this part from the '
+                              'import with take_import_parts, or ask Friedl for the size' % (size, kind, ', '.join(have))})
+            # The catalogue confirms the LCSC number when it lists the part; a part newer than the
+            # local catalogue copy goes in on its live listing.
+            import sqlite3
             try:
-                source = with_entry(generator.read_text(encoding='utf-8'), part, listing['lcsc'])
-                rows = with_lcsc_row(table.read_text(encoding='utf-8'), mpn, listing['lcsc'], listing['jlc_library'])
+                listing = jlc_listing(self._firefli_library() / CACHE, mpn, part['manufacturer'])
+            except (OSError, sqlite3.Error):
+                listing = None
+            if listing and listing['lcsc'] != part['lcsc']:
+                raise KiCadError('arguments_unusable', {'detail': 'JLC lists %s as %s, not %s'
+                                                        % (mpn, listing['lcsc'], part['lcsc'])})
+            label = listing['jlc_library'] if listing else (jlc_label(part['jlc_library']) if part.get('jlc_library') else '')
+            if not label:
+                raise KiCadError('arguments_unusable', {'detail': 'jlc_library (Basic, Preferred or Extended) '
+                                                        'from the part\'s JLC listing'})
+            entry = capacitor_entry(part) if kind == 'capacitor' else resistor_entry(part)
+            try:
+                source = with_entry(generator.read_text(encoding='utf-8'), mpn, entry, kind)
+                rows = with_lcsc_row(table.read_text(encoding='utf-8'), mpn, part['lcsc'], label)
             except ValueError as error:
                 raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
             if self.execute_python is None:
@@ -1134,13 +1177,13 @@ class KiCadProvider:
                         raise KiCadError('script_failed', {'detail': 'the library generator stopped',
                                                            'stderr': (executed.stderr or '')[-4000:]})
                     # KiCad re-saves the files in its own format, which also proves it reads them.
-                    self._run('sym', 'upgrade', '--force', project / 'symbols' / 'FireFli_Capacitors.kicad_sym')
-                    self._run('fp', 'upgrade', '--force', project / 'footprints' / 'FireFli_Capacitors.pretty')
+                    self._run('sym', 'upgrade', '--force', project / 'symbols' / (library + '.kicad_sym'))
+                    self._run('fp', 'upgrade', '--force', project / 'footprints' / (library + '.pretty'))
             finally:
                 script.unlink(missing_ok=True)
-            return {'symbol': 'FireFli_Capacitors:%s' % mpn,
-                    'footprint': 'FireFli_Capacitors:C_%s_%sMetric' % (part['size'], CHIP_METRIC[part['size']]),
-                    'part': {k: v for k, v in part.items() if k not in ('pf', 'volts')}, **listing,
+            return {'symbol': '%s:%s' % (library, part_name(mpn)), 'footprint': '%s:%s' % (library, footprint),
+                    'part': part, 'lcsc': part['lcsc'], 'jlc_library': label,
+                    'stock': int(listing['stock']) if listing else 0,
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
                     'next': 'save_library this copy (no approval), then swap_part on the board copy'}
 

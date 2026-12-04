@@ -7,13 +7,14 @@ Here that is mechanical:
 - jlc_candidates lists the capacitors JLC stocks for a value and size, under Friedl's
   brand rule (Taiyo Yuden for X5R/X7R, YAGEO CC for C0G), from the library's local copy
   of JLC's catalogue. Which one to use is AL/X's choice (Law 2).
-- generator_entry and with_entry add the chosen part to generator/capacitors.py and its
-  LCSC number to generator/lcsc.csv, where the generator reads them, so the next build
-  keeps it.
+- capacitor_entry, resistor_entry and with_entry add a part to its generator, from its data
+  as looked up on its JLC listing and datasheet, and with_lcsc_row its LCSC number to
+  generator/lcsc.csv, where the generator reads them, so the next build keeps it.
 
-Part numbers are decoded from the makers' own numbering: Taiyo Yuden's (UMK105B7104KV-F:
-50 V, 0402, X7R, 100 nF, ±10 %, 0.5 mm) and YAGEO's CC series (CC0402JRNPO9BN101: 0402,
-±5 %, C0G, 50 V, 100 pF).
+decode reads the makers' numbering only to search his ranges in the catalogue (Taiyo
+Yuden's UMK105B7104KV-F, YAGEO's CC0402JRNPO9BN101). A part is never added from its
+decoded number: on 4 Dec 2026 a Taiyo Yuden numbering it did not know (MSASH31...) left
+the job with no way to add a part Friedl had looked up himself.
 """
 from __future__ import annotations
 
@@ -150,44 +151,64 @@ def jlc_listing(cache: Path, mpn: str, manufacturer: str) -> dict | None:
     return {'lcsc': rows[0][0], 'jlc_library': jlc_label(rows[0][2]), 'stock': int(rows[0][3] or 0)}
 
 
-def generator_entry(part: dict, lcsc: str) -> str:
-    """The line generator/capacitors.py lists the part with, in its own style."""
-    if part['manufacturer'] == 'Taiyo Yuden':
-        return '    taiyo(%r, %r, %r, %r, %r, %r, %r, %r),\n' % (
-            part['mpn'], part['size'], part['value'], part['capacitance'], part['tolerance'],
-            part['voltage'], part['dielectric'], part['thickness'])
-    if part['voltage'] == '50 V':
-        return '    yageo(%r, %r, %r, %r, %r, %r, %r),\n' % (
-            part['mpn'], lcsc, part['size'], part['value'], part['capacitance'], part['tolerance'],
-            part['thickness'])
-    return ('    Part(%r, "YAGEO", %r, %r, %r, %r, %r, "C0G", %r,\n'
-            '         "https://www.lcsc.com/datasheet/%s.pdf"),\n') % (
-        part['mpn'], part['size'], part['value'], part['capacitance'], part['tolerance'],
-        part['voltage'], part['thickness'], lcsc)
+# The dielectrics a ceramic capacitor's datasheet names.
+DIELECTRICS = ('C0G', 'X5R', 'X7R', 'X7S', 'X6S', 'X8R', 'Y5V')
+CAPACITOR_FIELDS = ('mpn', 'manufacturer', 'size', 'value', 'capacitance', 'tolerance', 'voltage', 'dielectric',
+                    'datasheet', 'lcsc')
+RESISTOR_FIELDS = ('mpn', 'manufacturer', 'size', 'value', 'resistance', 'tolerance', 'power', 'voltage',
+                   'datasheet', 'lcsc')
 
 
-# Where each maker's parts end in the generator's PARTS list.
-_TAIYO_END = '    # YAGEO C0G\n'
+def capacitor_entry(part: dict) -> str:
+    """The line generator/capacitors.py lists a capacitor with: its data as looked up from its JLC
+    listing and datasheet, nothing deduced from its part number (Friedl, 4 Dec 2026)."""
+    return '    Part(%r, %r, %r, %r, %r, %r, %r, %r, %r,\n         %r),\n' % (
+        part['mpn'], part['manufacturer'], part['size'], part['value'], part['capacitance'], part['tolerance'],
+        part['voltage'], part['dielectric'], part.get('thickness') or '', part['datasheet'])
+
+
+def resistor_entry(part: dict) -> str:
+    """The entry generator/resistors.py lists a resistor with, from its looked-up data."""
+    description = part.get('description') or '%s chip resistor, %s %s, %s, %s, %s (%s metric)' % (
+        part['manufacturer'], part['resistance'], part['tolerance'], part['power'], part['voltage'], part['size'],
+        CHIP_METRIC[part['size']])
+    return ('        dict(row(mpn=%r, size=%r, value=%r, resistance=%r,\n'
+            '                 description=%r,\n'
+            '                 series=%r, datasheet=%r, tolerance=%r, tcr=%r,\n'
+            '                 rating=Rating(%r, %r, %r), keywords=%r),\n'
+            '             Manufacturer=%r),\n') % (
+        part['mpn'], part['size'], part['value'], part['resistance'], description, part.get('series') or '',
+        part['datasheet'], part['tolerance'], part.get('tcr') or '', part['power'], part['voltage'],
+        part.get('overload') or '', 'R resistor %s %s %s' % (part['size'], part['manufacturer'], part['mpn']),
+        part['manufacturer'])
+
+
+# Where a looked-up part is added: the end of the capacitors' PARTS, the end of the resistors' single rows.
 _PARTS_END = ')\n\nLCSC = lcsc()\n'
+_SINGLE_END = '    ]\n\n\ndef rows() -> list[dict[str, str]]:'
 
 
-def with_entry(source: str, part: dict, lcsc: str) -> str:
-    """generator/capacitors.py with the part added at the end of its maker's group."""
-    if re.search(r'["\']%s["\']' % re.escape(part['mpn']), source):
-        raise ValueError('%s is already in generator/capacitors.py' % part['mpn'])
-    anchor = _TAIYO_END if part['manufacturer'] == 'Taiyo Yuden' else _PARTS_END
+def with_entry(source: str, mpn: str, entry: str, kind: str) -> str:
+    """The library generator's source with one part's entry added where its kind's list ends."""
+    if re.search(r'["\']%s["\']' % re.escape(mpn), source):
+        raise ValueError('%s is already in the library generator' % mpn)
+    anchor = _PARTS_END if kind == 'capacitor' else _SINGLE_END
     if source.count(anchor) != 1:
-        raise ValueError('generator/capacitors.py has changed shape: no single %r to add before' % anchor.strip())
-    return source.replace(anchor, generator_entry(part, lcsc) + anchor, 1)
+        raise ValueError('the library generator has changed shape: no single place to add a %s' % kind)
+    return source.replace(anchor, entry + anchor, 1)
 
 
 def with_lcsc_row(table: str, mpn: str, lcsc: str, library: str) -> str:
     """generator/lcsc.csv with the part's LCSC number and JLC library type."""
-    if any(row.get('MPN') == mpn for row in csv.DictReader(io.StringIO(table))):
-        raise ValueError('%s is already in generator/lcsc.csv' % mpn)
+    listed = [row for row in csv.DictReader(io.StringIO(table)) if row.get('MPN') == mpn]
+    if listed and listed[0].get('LCSC') == lcsc:
+        return table  # looked up before the part was added
+    if listed:
+        raise ValueError('generator/lcsc.csv lists %s as %s, not %s' % (mpn, listed[0].get('LCSC'), lcsc))
     out = io.StringIO()
     csv.writer(out, lineterminator='\n').writerow([mpn, lcsc, library, ''])
     return (table if table.endswith('\n') else table + '\n') + out.getvalue()
 
 
-__all__ = ['catalogue_date', 'decode', 'jlc_candidates', 'jlc_listing', 'with_entry', 'with_lcsc_row']
+__all__ = ['CAPACITOR_FIELDS', 'DIELECTRICS', 'RESISTOR_FIELDS', 'capacitor_entry', 'catalogue_date', 'decode',
+           'jlc_candidates', 'jlc_listing', 'resistor_entry', 'with_entry', 'with_lcsc_row']

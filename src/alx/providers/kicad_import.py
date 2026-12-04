@@ -225,12 +225,16 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
                 unmatched.append(asked)
                 continue
         if not fits:
-            asked['needs'] = ('no FireFli capacitor of this value and size%s: add one with add_passive from '
-                              'find_part\'s JLC candidates' % (' meeting its rating, dielectric and tolerance'
-                                                               if rated is not None or dielectric or tolerance is not None
-                                                               else '') if kind == 'C'
-                              else 'no FireFli resistor of this value and size%s in the library' % (
-                                  ' and tolerance' if tolerance is not None else ''))
+            what = 'capacitor' if kind == 'C' else 'resistor'
+            if kind == 'C':
+                short = (' meeting its rating, dielectric and tolerance'
+                         if rated is not None or dielectric or tolerance is not None else '')
+            else:
+                short = ' and tolerance' if tolerance is not None else ''
+            asked['needs'] = ('no FireFli %s of this value and size%s: take one from his range (find_part\'s '
+                              'jlc_candidates); when that holds none, search_jlc for a replacement of any brand '
+                              'and offer him the closest; then add_passive it with its looked-up data'
+                              % (what, short))
             unmatched.append(asked)
             continue
         row = fits[0]

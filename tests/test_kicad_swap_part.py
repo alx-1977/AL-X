@@ -16,8 +16,8 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT / "src"))
 sys.path.insert(0, str(REPOSITORY_ROOT / "tests"))
 
-from alx.providers.kicad_passives import (decode, generator_entry, jlc_candidates, jlc_listing,  # noqa: E402
-                                          with_entry, with_lcsc_row)
+from alx.providers.kicad_passives import (capacitor_entry, decode, jlc_candidates, jlc_listing,  # noqa: E402
+                                          resistor_entry, with_entry, with_lcsc_row)
 from alx.providers.kicad_swap import (board_fields, board_script_many, expand_refs, library_fields,  # noqa: E402
                                       placed_symbols, schematic_refs, symbol_changes)
 
@@ -30,6 +30,11 @@ GENERATOR = '''PARTS = (
 
 LCSC = lcsc()
 '''
+
+
+MSASH31 = {"mpn": "MSASH31LSB7104KTNA01", "manufacturer": "Taiyo Yuden", "size": "1206", "value": "100n",
+           "capacitance": "100 nF", "tolerance": "±10%", "voltage": "100 V", "dielectric": "X7R",
+           "datasheet": "https://www.lcsc.com/datasheet/C7307273.pdf", "lcsc": "C7307273"}
 
 
 class PartNumbers(unittest.TestCase):
@@ -52,27 +57,34 @@ class PartNumbers(unittest.TestCase):
         for mpn in ("UMK105CG4R7CV-F", "CC0402KRX7R9BB104", "JMK063BJ104KP-F", "GRM155R71C104KA88D"):
             self.assertIsNone(decode(mpn), mpn)
 
-    def test_the_generator_gets_the_part_where_its_maker_is_listed(self):
-        taiyo = decode("UMK105B7104KV-FR")
-        source = with_entry(GENERATOR, taiyo, "C2167491")
-        self.assertIn('    taiyo(\'UMK105B7104KV-FR\', \'0402\', \'100n\', \'100 nF\', \'±10%\', \'50 V\', \'X7R\', '
-                      '\'0.5 mm\'),\n    # YAGEO C0G\n', source)
-        yageo = decode("CC0402JRNPO9BN101")
-        source = with_entry(source, yageo, "C106200")
-        self.assertIn("'C106200'", source.split("# YAGEO C0G")[1])
-        self.assertTrue(source.endswith(")\n\nLCSC = lcsc()\n"))
+    def test_the_generator_gets_the_part_as_looked_up(self):
+        """4 Dec 2026, Friedl: look the part up, never deduce it from the part number. C7307273 is a
+        Taiyo Yuden part in a numbering the old decoder did not know; it goes in from its listing."""
+        part = dict(MSASH31, thickness="")
+        source = with_entry(GENERATOR, part["mpn"], capacitor_entry(part), "capacitor")
+        self.assertIn("    Part('MSASH31LSB7104KTNA01', 'Taiyo Yuden', '1206', '100n', '100 nF', '±10%', '100 V', "
+                      "'X7R', '',\n         'https://www.lcsc.com/datasheet/C7307273.pdf'),\n)\n\nLCSC = lcsc()\n",
+                      source)
         with self.assertRaises(ValueError):
-            with_entry(source, taiyo, "C2167491")
-        # Not 50 V: YAGEO's helper assumes 50 V, so the part is written out in full.
-        self.assertIn('"C0G"', generator_entry(decode("CC0603JRNPO0BN102"), "C1"))
-        self.assertIn('100 V', generator_entry(decode("CC0603JRNPO0BN102"), "C1"))
+            with_entry(source, part["mpn"], capacitor_entry(part), "capacitor")
+        resistor = {"mpn": "RC1206FR-0710KL", "manufacturer": "YAGEO", "size": "1206", "value": "10k",
+                    "resistance": "10kΩ", "tolerance": "±1%", "power": "1/4 W", "voltage": "200 V",
+                    "datasheet": "https://example.com/rc.pdf", "lcsc": "C17902"}
+        rows = "    ]\n\n\ndef rows() -> list[dict[str, str]]:\n    return []\n"
+        added = with_entry(rows, resistor["mpn"], resistor_entry(resistor), "resistor")
+        self.assertIn("dict(row(mpn='RC1206FR-0710KL', size='1206'", added)
+        self.assertIn("rating=Rating('1/4 W', '200 V', '')", added)
+        self.assertIn("Manufacturer='YAGEO'", added)
+        with self.assertRaises(ValueError):
+            with_entry("no anchor", resistor["mpn"], resistor_entry(resistor), "resistor")
 
     def test_the_lcsc_table_gets_one_row(self):
         table = "MPN,LCSC,JLC library,Note\nA,C1,Basic,\n"
         self.assertEqual(with_lcsc_row(table, "B", "C2", "Extended"),
                          "MPN,LCSC,JLC library,Note\nA,C1,Basic,\nB,C2,Extended,\n")
+        self.assertEqual(with_lcsc_row(table, "A", "C1", "Basic"), table)
         with self.assertRaises(ValueError):
-            with_lcsc_row(table, "A", "C1", "Basic")
+            with_lcsc_row(table, "A", "C9", "Basic")
 
 
 class JlcCatalogue(unittest.TestCase):
@@ -312,7 +324,9 @@ class RealSwap(unittest.TestCase):
 
 @unittest.skipUnless(_firefli_configured(), "KiCad or the FireFli library is not installed")
 class RealAddPassive(unittest.TestCase):
-    def test_a_jlc_capacitor_goes_in_through_the_generator(self):
+    def test_looked_up_parts_go_in_through_the_generator(self):
+        """4 Dec 2026: C7307273 (a Taiyo Yuden numbering the old decoder refused) and a resistor go
+        in from their looked-up data, on the library's existing 1206 footprints."""
         import shutil
         from alx.bootstrap.kicad import build_kicad_runtime
         from alx.contracts import CapabilityResultState
@@ -320,18 +334,20 @@ class RealAddPassive(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             library = root / "designs" / "FireFli-KiCad-Lib"
-            for name in ("generator/capacitors.py", "generator/common.py", "generator/lcsc.csv",
-                         "symbols/FireFli_Capacitors.kicad_sym", "catalogue/FireFli_Capacitors.csv"):
+            for name in ("generator/capacitors.py", "generator/resistors.py", "generator/common.py",
+                         "generator/lcsc.csv", "symbols/FireFli_Capacitors.kicad_sym",
+                         "symbols/FireFli_Resistors.kicad_sym", "catalogue/FireFli_Capacitors.csv",
+                         "catalogue/FireFli_Resistors.csv"):
                 (library / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(FIREFLI / name, library / name)
-            shutil.copytree(FIREFLI / "footprints/FireFli_Capacitors.pretty",
-                            library / "footprints/FireFli_Capacitors.pretty")
+            for name in ("FireFli_Capacitors.pretty", "FireFli_Resistors.pretty"):
+                shutil.copytree(FIREFLI / "footprints" / name, library / "footprints" / name)
             (library / "cache").mkdir()
             connection = sqlite3.connect(library / "cache/jlc-parts.sqlite3")
             connection.execute("CREATE TABLE parts (lcsc TEXT PRIMARY KEY, mpn TEXT, manufacturer TEXT, "
                                "library TEXT, package TEXT, stock INTEGER)")
-            connection.execute("INSERT INTO parts VALUES ('C9999', 'UMK105B7105KV-F', 'Taiyo Yuden', 'expand', "
-                               "'0402', 5000)")
+            connection.execute("INSERT INTO parts VALUES ('C7307273', 'MSASH31LSB7104KTNA01', 'Taiyo Yuden', "
+                               "'expand', '1206', 5000)")
             connection.commit()
             connection.close()
             runtime = build_kicad_runtime(lambda: "call", {"ALX_KICAD_DESIGN_ROOTS": str(root / "designs")},
@@ -340,27 +356,44 @@ class RealAddPassive(unittest.TestCase):
 
             def call(action, **arguments):
                 return kicad_call(runtime.executors, action, arguments)
-            offered = call("find_part", value="1u", package="0402", kind="C")
-            self.assertEqual(offered.values["count"], 0, offered.failure)
-            self.assertEqual([p["mpn"] for p in offered.values["jlc_candidates"]], ["UMK105B7105KV-F"])
             copied = call("copy_library", library_dir=str(library))
             self.assertEqual(copied.state, CapabilityResultState.SUCCEEDED, copied.failure)
             work = copied.values["work_copy_id"]
-            added = call("add_passive", work_copy_id=work, mpn="UMK105B7105KV-F")
+            short = call("add_passive", work_copy_id=work, kind="capacitor", mpn=MSASH31["mpn"])
+            self.assertEqual(short.failure["code"], "arguments_unusable")
+            self.assertIn("capacitance", str(short.failure))
+            added = call("add_passive", work_copy_id=work, kind="capacitor", **MSASH31)
             self.assertEqual(added.state, CapabilityResultState.SUCCEEDED, added.failure)
-            self.assertEqual(added.values["symbol"], "FireFli_Capacitors:UMK105B7105KV-F")
-            self.assertEqual(added.values["footprint"], "FireFli_Capacitors:C_0402_1005Metric")
+            self.assertEqual(added.values["symbol"], "FireFli_Capacitors:MSASH31LSB7104KTNA01")
+            self.assertEqual(added.values["footprint"], "FireFli_Capacitors:C_1206_3216Metric")
+            self.assertEqual((added.values["jlc_library"], added.values["stock"]), ("Extended", 5000))
             copy = runtime.provider._load(work)[0] / "project"
-            self.assertIn('(symbol "UMK105B7105KV-F"', (copy / "symbols/FireFli_Capacitors.kicad_sym").read_text())
-            self.assertIn("UMK105B7105KV-F,C9999,Extended,", (copy / "generator/lcsc.csv").read_text())
-            self.assertIn("C9999", (copy / "catalogue/FireFli_Capacitors.csv").read_text())
-            self.assertIn("taiyo('UMK105B7105KV-F'", (copy / "generator/capacitors.py").read_text())
+            self.assertIn('(symbol "MSASH31LSB7104KTNA01"', (copy / "symbols/FireFli_Capacitors.kicad_sym").read_text())
+            self.assertIn("MSASH31LSB7104KTNA01,C7307273,Extended,", (copy / "generator/lcsc.csv").read_text())
+            self.assertIn("C7307273", (copy / "catalogue/FireFli_Capacitors.csv").read_text())
             # The original library is untouched until write_back.
-            self.assertNotIn("UMK105B7105KV-F", (library / "generator/capacitors.py").read_text())
-            again = call("add_passive", work_copy_id=work, mpn="UMK105B7105KV-F")
+            self.assertNotIn("MSASH31LSB7104KTNA01", (library / "generator/capacitors.py").read_text())
+            again = call("add_passive", work_copy_id=work, kind="capacitor", **MSASH31)
             self.assertEqual(again.failure["code"], "arguments_unusable", again.failure)
-
-
+            wrong = call("add_passive", work_copy_id=work, kind="capacitor", **dict(
+                MSASH31, mpn="MSASH31LSB7104KTNA01X", lcsc="C1"))
+            self.assertEqual(wrong.failure["code"], "arguments_unusable")
+            self.assertIn("jlc_library", str(wrong.failure))
+            resistor = {"mpn": "AC1206FR-0710KL", "manufacturer": "YAGEO", "size": "1206", "value": "10k",
+                        "resistance": "10kΩ", "tolerance": "±1%", "power": "1/4 W", "voltage": "200 V",
+                        "datasheet": "https://www.lcsc.com/datasheet/C17999.pdf", "lcsc": "C17999",
+                        "jlc_library": "Basic"}
+            ranged = call("add_passive", work_copy_id=work, kind="resistor", **dict(resistor, mpn="RC1206FR-07390KL"))
+            self.assertIn("already in the library", str(ranged.failure))
+            made = call("add_passive", work_copy_id=work, kind="resistor", **resistor)
+            self.assertEqual(made.state, CapabilityResultState.SUCCEEDED, made.failure)
+            self.assertEqual(made.values["footprint"], "FireFli_Resistors:R_1206_3216Metric")
+            self.assertIn('(symbol "AC1206FR-0710KL"', (copy / "symbols/FireFli_Resistors.kicad_sym").read_text())
+            self.assertIn("AC1206FR-0710KL,C17999,Basic,", (copy / "generator/lcsc.csv").read_text())
+            big = call("add_passive", work_copy_id=work, kind="resistor", **dict(resistor, mpn="RC2010FK-070RL",
+                                                                                  size="2010", lcsc="C723376"))
+            self.assertEqual(big.failure["code"], "arguments_unusable")
+            self.assertIn("take_import_parts", str(big.failure))
 
 
 class CandidateSizes(unittest.TestCase):
