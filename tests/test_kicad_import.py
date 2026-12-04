@@ -252,7 +252,11 @@ class P0026Replay(unittest.TestCase):
                 {"refs": ["U15"], "library": "ICs", "mpn": "MCP2561FDT-E/SN", "manufacturer": "Microchip",
                  "description": "CAN FD transceiver, SOIC-8",
                  "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/20005167C.pdf", "lcsc": "C129897"},
-                {"refs": ["F1", "F2"], "library": "Misc", "mpn": "MF-RX300/72-0", "manufacturer": "Bourns",
+                {"refs": ["F1"], "library": "Misc", "mpn": "MF-RX300/72-0", "manufacturer": "Bourns",
+                 "description": "PTC resettable fuse, 72 V, 3 A hold",
+                 "datasheet": "https://www.bourns.com/docs/product-datasheets/mfrx72.pdf", "lcsc": ""},
+                # The same part named again for its other reference: one library part (PR #259 review).
+                {"refs": ["F2"], "library": "Misc", "mpn": "MF-RX300/72-0", "manufacturer": "Bourns",
                  "description": "PTC resettable fuse, 72 V, 3 A hold",
                  "datasheet": "https://www.bourns.com/docs/product-datasheets/mfrx72.pdf", "lcsc": ""}])
             taken = _plain(taken.values)
@@ -265,6 +269,28 @@ class P0026Replay(unittest.TestCase):
             footprint = (copy / "footprints" / "FireFli_ICs.pretty" / "MCP2561FDT-E_SN.kicad_mod").read_text()
             self.assertIn("(model", footprint)
             self.assertNotIn("User.", footprint)
+            self.assertEqual(parts["FireFli_Misc:MF-RX300_72-0"]["refs"], ["F1", "F2"])
+            self.assertEqual((copy / "symbols" / "FireFli_Misc.kicad_sym").read_text().count('(symbol "MF-RX300_72-0"'), 1)
+            # A failure part-way leaves the library copy as it was (PR #259 review).
+            from alx.providers.kicad import inventory
+            spare = _plain(call("copy_library").values)["work_copy_id"]
+            spare_root = runtime.provider._load(spare)[0]
+            before = inventory(spare_root / "project")
+            import alx.providers.kicad_library_parts as library_parts
+            original = library_parts.with_catalogue_row
+
+            def broken(*_args, **_kwargs):
+                raise OSError("disk full")
+            library_parts.with_catalogue_row = broken
+            try:
+                failed = call("take_import_parts", work_copy_id=work, library_copy_id=spare, parts=[
+                    {"refs": ["U12"], "library": "ICs", "mpn": "ISOW7821DWER", "manufacturer": "TI",
+                     "description": "Isolator", "datasheet": "https://www.ti.com/lit/gpn/isow7821", "lcsc": ""}])
+            finally:
+                library_parts.with_catalogue_row = original
+            self.assertNotEqual(failed.state, CapabilityResultState.SUCCEEDED)
+            self.assertEqual(inventory(spare_root / "project"), before)
+            self.assertFalse(runtime.provider._load(spare)[1].get("taint"))
             self.assertLess(time.monotonic() - started, 600)
 
 

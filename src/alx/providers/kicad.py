@@ -4715,10 +4715,8 @@ class KiCadProvider:
         after the part number, with the maker's data AL/X gives (procedure step 4.2, as P0005 was
         done; extract.py made a call). A part is one drawing: refs on different symbols or
         footprints are refused, never merged."""
-        from alx.providers.kicad_eco import completeness
-        from alx.providers.kicad_import import PART_DATA, import_symbol, in_library, same_drawing, tidy_footprint
-        from alx.providers.kicad_library_parts import part_name, with_catalogue_row, with_symbol
-        from alx.providers.kicad_passives import CACHE
+        from alx.providers.kicad_import import PART_DATA, import_symbol, in_library, same_drawing
+        from alx.providers.kicad_library_parts import part_name
         from alx.providers.kicad_swap import expand_refs
         parts = plain(arguments.get('parts'))
         if not isinstance(parts, list) or not parts or len(parts) > 150:
@@ -4778,6 +4776,18 @@ class KiCadProvider:
                 except ValueError as error:
                     refused.append({'part': item['mpn'], 'refs': refs, 'why': str(error)})
                     continue
+                same = next((entry for entry in ready_parts if entry[0]['library'] == item['library']
+                             and entry[2] == name), None)
+                if same is not None:
+                    # One part named twice in a call is one library part (PR #259 review: two entries
+                    # made two symbols of one name and wrote one footprint twice).
+                    why = same_drawing(project, same[1] + refs)
+                    if why:
+                        refused.append({'part': item['mpn'], 'refs': refs, 'why': 'named twice in this call '
+                                        'with different drawings: ' + why})
+                    else:
+                        same[1].extend(ref for ref in refs if ref not in same[1])
+                    continue
                 ready_parts.append((item, refs, name, data, symbol, symbols_file))
             # Every footprint saved from the board in one run of KiCad's Python, in a scratch folder
             # beside a copy of the board: the confined script may write only where its board is.
@@ -4816,33 +4826,43 @@ class KiCadProvider:
                                 if jobs else None)
                 finally:
                     script.unlink(missing_ok=True)
-                for item, refs, name, data, symbol, symbols_file in ready_parts:
-                    saved = scratch / 'taken.pretty' / (name + '.kicad_mod')
-                    if not saved.is_file():
-                        refused.append({'part': item['mpn'], 'refs': refs, 'why': 'the footprint could not be saved: %s'
-                                        % (getattr(executed, 'stderr', '') or '')[-300:]})
-                        continue
-                    pretty = library / 'footprints' / ('FireFli_%s.pretty' % item['library'])
-                    pretty.mkdir(parents=True, exist_ok=True)
-                    footprint_text = tidy_footprint(saved.read_text(encoding='utf-8'), name)
-                    (pretty / (name + '.kicad_mod')).write_text(footprint_text, encoding='utf-8')
-                    symbols_file.write_text(with_symbol(symbols_file.read_text(encoding='utf-8'), symbol),
-                                            encoding='utf-8')
-                    prefix = re.match(r'[A-Za-z]+', refs[0]).group(0)
-                    catalogue = library / 'catalogue' / ('FireFli_%s.csv' % item['library'])
-                    catalogue.write_text(with_catalogue_row(
-                        catalogue.read_text(encoding='utf-8'),
-                        {'Reference': prefix, **data, 'Note': str(item.get('note') or '').strip()}), encoding='utf-8')
-                    found = completeness(data, footprint_text, real_library or library,
-                                         (real_library / CACHE) if real_library else None)
-                    taken.append({'refs': refs, 'part': 'FireFli_%s:%s' % (item['library'], name),
-                                  'complete': found['complete'], 'missing': found['missing']})
+                # The library copy changes as one: a failure part-way puts every file back (PR #259
+                # review: a failed write left a symbol without its catalogue line, read as taken).
+                with self._change(lib_root, lib_meta):
+                    self._take_saved(ready_parts, scratch, library, real_library, refused, taken, executed)
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
             revision = self._revision(lib_root, lib_meta)
         return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
                 'work_copy_revision': revision,
                 'next': 'save_library the library copy (no approval), then swap_part with swaps of the taken parts'}
+
+    def _take_saved(self, ready_parts, scratch, library, real_library, refused, taken, executed):
+        """Each footprint saved from the board, with its symbol and catalogue line, into the library copy."""
+        from alx.providers.kicad_eco import completeness
+        from alx.providers.kicad_import import tidy_footprint
+        from alx.providers.kicad_library_parts import with_catalogue_row, with_symbol
+        from alx.providers.kicad_passives import CACHE
+        for item, refs, name, data, symbol, symbols_file in ready_parts:
+            saved = scratch / 'taken.pretty' / (name + '.kicad_mod')
+            if not saved.is_file():
+                refused.append({'part': item['mpn'], 'refs': refs, 'why': 'the footprint could not be saved: %s'
+                                % (getattr(executed, 'stderr', '') or '')[-300:]})
+                continue
+            pretty = library / 'footprints' / ('FireFli_%s.pretty' % item['library'])
+            pretty.mkdir(parents=True, exist_ok=True)
+            footprint_text = tidy_footprint(saved.read_text(encoding='utf-8'), name)
+            (pretty / (name + '.kicad_mod')).write_text(footprint_text, encoding='utf-8')
+            symbols_file.write_text(with_symbol(symbols_file.read_text(encoding='utf-8'), symbol), encoding='utf-8')
+            prefix = re.match(r'[A-Za-z]+', refs[0]).group(0)
+            catalogue = library / 'catalogue' / ('FireFli_%s.csv' % item['library'])
+            catalogue.write_text(with_catalogue_row(
+                catalogue.read_text(encoding='utf-8'),
+                {'Reference': prefix, **data, 'Note': str(item.get('note') or '').strip()}), encoding='utf-8')
+            found = completeness(data, footprint_text, real_library or library,
+                                 (real_library / CACHE) if real_library else None)
+            taken.append({'refs': refs, 'part': 'FireFli_%s:%s' % (item['library'], name),
+                          'complete': found['complete'], 'missing': found['missing']})
 
     def approve_step(self, arguments):
         """Friedl approved the schematic (before the board changes) or the placement (before any
