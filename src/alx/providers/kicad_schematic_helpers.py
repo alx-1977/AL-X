@@ -2039,8 +2039,7 @@ def _upright(s, name):
         raise ValueError("no library definition for " + ref)
     if not _orientation(symbol, lib, ref, net):
         return {"changed": False, "rewire": {}}
-    lib_id = _unq(_child(symbol, "lib_id")[1])
-    before = s._symbol_pins(symbol, {lib_id: lib})
+    before = s._symbol_pins(symbol, {_drawing_key(symbol): lib})
     at, mirror = _child(symbol, "at"), _child(symbol, "mirror")
     axis = mirror[1] if mirror else None
     start, end = spans[id(symbol)]
@@ -2059,7 +2058,7 @@ def _upright(s, name):
         symbol.remove(mirror)
     if new_axis:
         symbol.insert(symbol.index(at) + 1, ["mirror", new_axis])
-    after = s._symbol_pins(symbol, {lib_id: lib})
+    after = s._symbol_pins(symbol, {_drawing_key(symbol): lib})
     scene = s._scene()
     terminals = ({p for pin, p, _, _ in scene["pins"] if pin.rsplit(".", 1)[0] != ref}
                  | {item["at"] for item in scene["labels"]} | scene["ports_and_dots"])
@@ -2347,7 +2346,7 @@ def place_design_block(sheet, library_block, at, ref_map=None):
             continue
         ref = sheet._ref(item)
         key = template_keys[id(item)]
-        lib = _unq(_child(item, "lib_id")[1])
+        lib = _drawing_key(item)
         if key in ref_map:
             twin = existing[ref_map[key]]
             first, last = spans[id(twin)]
@@ -2832,7 +2831,7 @@ def _transfer_region(src, dst, old_path, new_path, selected, crossing):
         if _head(item) == "symbol":
             ref = src._ref(item)
             moved.append(ref)
-            lib = _unq(_child(item, "lib_id")[1])
+            lib = _drawing_key(item)
             if lib in dest_libs and dest_libs[lib] != source_libs[lib]:
                 raise ValueError("different cached definitions of " + lib)
             if lib not in dest_libs:
@@ -3062,7 +3061,8 @@ def restore_parts(refs):
             block = old.text[spans[id(item)][0]:spans[id(item)][1]]
             if kind == "symbol":
                 ref = old._ref(item)
-                lib = _unq(_child(item, "lib_id")[1])
+                # The drawing it is drawn from: lib_name first, as KiCad reads it (PR #259 review).
+                lib = _drawing_key(item)
                 entries = [n for n in _walk(_child(item, "instances") or []) if _head(n) == "path"]
                 if len(entries) != 1:
                     raise ValueError("%s has %d instances in the earlier version; restore_parts takes one" % (ref, len(entries)))

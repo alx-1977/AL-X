@@ -130,6 +130,32 @@ except ValueError as error:
             self.assertIn("refused R11 already in this copy", out)
             self.assertEqual(self.netlist(folder), before)
 
+    def test_a_part_drawn_from_its_lib_name_comes_back_with_that_drawing(self):
+        """PR #259 review: restore_parts looked the drawing up by lib_id; an Altium import names its
+        variants by lib_name, and the restored part came back without its drawing."""
+        with tempfile.TemporaryDirectory() as folder:
+            top = Path(folder, "t.kicad_sch")
+            text = Path(P0005_FIXTURE).read_text()
+            lib = "FireFli_Resistors:RC0603FR-072K2L"
+            cache = re.search(r'\n\t\t\(symbol "%s"\n.*?\n\t\t\)' % re.escape(lib), text, re.S).group(0)
+            variant = cache.replace('(symbol "%s"' % lib, '(symbol "R_variant"', 1).replace(
+                '(symbol "RC0603FR-072K2L_', '(symbol "R_variant_')
+            at = text.index('(property "Reference" "R10"')
+            start = text.rindex("\n\t(symbol\n", 0, at)
+            text = (text[:start] + text[start:at].replace('\t\t(lib_id "%s")' % lib,
+                                                         '\t\t(lib_name "R_variant")\n\t\t(lib_id "%s")' % lib, 1)
+                    + text[at:])
+            text = text.replace(cache, cache + variant, 1)
+            top.write_text(text)
+            before = self.netlist(folder)
+            earlier = {"t.kicad_sch": top.read_text()}
+            # His copy without R10 and without its variant drawing.
+            self.run_script(folder, 's = sheet("t.kicad_sch")\ns.remove_symbol("R10")\ns.save()')
+            top.write_text(top.read_text().replace(variant, ""))
+            self.run_script(folder, 'print(restore_parts(["R10"]))', earlier=earlier)
+            self.assertIn('(symbol "R_variant"', top.read_text())
+            self.assertEqual(self.netlist(folder), before)
+
     def test_p0005_power_and_ic_orientation_follow_library_graphics(self):
         from alx.providers.kicad_style import orientation_violations
 
