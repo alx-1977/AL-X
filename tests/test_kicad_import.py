@@ -228,6 +228,54 @@ class CodeIsNotEvidence(unittest.TestCase):
             self.assertFalse(_code_refusal(path), path)
 
 
+class NotParts(unittest.TestCase):
+    """Holes and test points are not parts (Friedl, 4 Dec 2026)."""
+
+    def test_holes_and_test_points_are_known_by_letter_or_by_what_they_say(self):
+        self.assertEqual(ki.not_a_part("MH1", {"Value": "Mounting Hole"}), "hole")
+        self.assertEqual(ki.not_a_part("X7", {"Description": "Mounting hole 3.5 mm"}), "hole")
+        self.assertEqual(ki.not_a_part("TP3", {"Value": "5Viso"}), "test_pad")
+        self.assertIsNone(ki.not_a_part("J1", {"Value": "4 pin header"}))
+
+    def test_a_maker_footprint_names_its_part_and_a_package_footprint_does_not(self):
+        self.assertEqual(ki.footprint_part("Vault:FP-LTST-C190GKT-MFG"), "LTST-C190GKT")
+        for name in ("Lib:MY_1X08", "Lib:MY_Testpad2", "Lib:SOIC127P600X175-8N", "Lib:FP-DO-214AC-MFG",
+                     "Lib:FP-MMZ1608-0_6-IPC_A", "Lib:MOUNTING"):
+            self.assertEqual(ki.footprint_part(name), "", name)
+
+    def test_a_hook_fits_only_clear_of_other_nets(self):
+        def pad(ref, net, at, size, layers=("F.Cu",)):
+            return {"kind": "pad", "ref": ref, "net": net, "at": at, "size": size, "layers": list(layers)}
+        index = {"objects": [
+            {"kind": "part", "ref": "TP1", "side": "F", "rotation": 0},
+            {"kind": "part", "ref": "R1", "side": "F", "rotation": 0},
+            pad("TP1", "3V3", [0, 0], [2, 2]),
+            # Another net's pad 2.3 mm to the right: a 3.8 mm hook across reaches it, along y it does not.
+            pad("R1", "SIG", [2.3, 0], [0.6, 0.6]),
+            # Same net is no obstacle.
+            pad("R1", "3V3", [0, 1.2], [0.6, 0.6]),
+        ]}
+        self.assertTrue(ki.pad_room(index, "TP1", (3.8, 2.03)))
+        index["objects"].append({"kind": "track", "net": "SIG", "layer": "F.Cu", "width": 0.2,
+                                 "start": [-3, -1.5], "end": [3, -1.5]})
+        self.assertFalse(ki.pad_room(index, "TP1", (3.8, 2.03)))
+        # A track on the other side is no obstacle.
+        index["objects"][-1]["layer"] = "B.Cu"
+        self.assertTrue(ki.pad_room(index, "TP1", (3.8, 2.03)))
+
+    def test_a_symbol_left_out_of_the_bom_is_no_part_off_the_library(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.kicad_sch").write_text(_sheet(_symbol("MH1", "Mounting Hole", "X:MOUNTING", "Lib:MH")
+                                                     + _symbol("U1", "LM1117", "X:SOT223", "Lib:LDO")))
+            self.assertEqual([p["ref"] for p in ki.parts_off_library(root)], ["MH1", "U1"])
+            text = (root / "a.kicad_sch").read_text().replace('(lib_id "Lib:MH")', '(lib_id "Lib:MH")\n\t\t(in_bom no)')
+            (root / "a.kicad_sch").write_text(text)
+            self.assertEqual([p["ref"] for p in ki.parts_off_library(root)], ["U1"])
+            from alx.providers.kicad_swap import off_library_parts
+            self.assertEqual([ref for ref, _lib in off_library_parts(root)], ["U1"])
+
+
 @unittest.skipUnless(P0026_IMPORT.is_dir() and FIREFLI.is_dir()
                      and Path("/Applications/KiCad/KiCad.app").is_dir(), "needs KiCad, the FireFli library and P0026")
 class P0026Replay(unittest.TestCase):
@@ -344,8 +392,9 @@ class P0026Replay(unittest.TestCase):
             self.assertFalse([item for item in everything["taken"] if item["part"].endswith((":3V3", ":12V"))])
             named = [entry for entry in plan if entry["mpn"] and not entry["in_library"]]
             # Every reference is taken, or refused saying why (Altium's copies of one symbol merge).
+            # (Test points given his test point part are counted with the holes, below.)
             self.assertEqual(sum(len(item["refs"]) for item in everything["taken"] + everything["refused"]
-                                 + everything["left"]),
+                                 + everything["left"] if not item.get("test_hook")),
                              sum(len(entry["refs"]) for entry in named), everything["refused"])
             self.assertGreaterEqual(len(everything["taken"]), 45, everything["refused"])
             # One part number on two footprints is listed for comparing, never two library parts.
@@ -353,7 +402,24 @@ class P0026Replay(unittest.TestCase):
                 self.assertRegex(item["why"], "footprints|symbols")
             self.assertEqual(len(everything["swaps"]), len(everything["taken"]))
             # Parts the import names no number for are left for her to look up, never guessed.
-            self.assertIn("D3", [ref for entry in plan if not entry["mpn"] for ref in entry["refs"]])
+            self.assertIn("D3", [ref for entry in plan if not entry["mpn"] and not entry.get("not_a_part")
+                                 for ref in entry["refs"]])
+            # The LEDs' footprint is named after Lite-On's green LED: a hint, never their number.
+            self.assertEqual(next(e for e in plan if "D3" in e["refs"]).get("footprint_names"), "LTST-C190GKT")
+            # Holes and test points are not parts: holes leave the BOM, each test point gets his
+            # test point part where it has room (Friedl, 4 Dec 2026).
+            not_parts = everything["not_parts"]
+            self.assertEqual(not_parts["holes"], ["MH1", "MH2", "MH3", "MH4"])
+            self.assertEqual(sorted(not_parts["test_hooks"]) + not_parts["plain_pads"],
+                             sorted(["TP1", "TP2", "TP3", "TP4", "TP5", "TP8", "TP9", "TP10"]))
+            off = _plain(call("check", work_copy_id=work).values)["library"]["refs"]
+            self.assertFalse([ref for ref in off if ref.startswith(("MH", "TP"))], off)
+            # Test pads she names: the client's four-pad "headers" J1 and J3, too many pads for a hook.
+            named = _plain(call("take_import_parts", work_copy_id=work, library_copy_id=fresh,
+                                test_pads=["J1", "J3"]).values)
+            self.assertEqual(named["not_parts"]["plain_pads"], ["J1", "J3"])
+            off = _plain(call("check", work_copy_id=work).values)["library"]["refs"]
+            self.assertNotIn("J1", off)
             self.assertLess(time.monotonic() - started, 900)
 
 

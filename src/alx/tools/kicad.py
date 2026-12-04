@@ -729,17 +729,21 @@ TAKE_IMPORT_PARTS = CapabilityDefinition('take_import_parts',
     'match_passives parts_to_take) that names a part number is taken with the number, maker, datasheet and '
     'description the import carries (a part the library already holds is used, never made again), the '
     'library copy is saved and the schematic swapped to them (finished says so); to_check lists the '
-    'footprints to compare with their datasheets. parts adds or corrects entries: '
+    'footprints to compare with their datasheets. Holes and test points are not parts: holes leave the BOM '
+    'as drawn; each test point gets his largest FireFli test point part that has room on the board, '
+    'otherwise stays the client\'s plain pad out of the BOM (not_parts says which). test_pads names more '
+    'refs the client uses as test points (J1, J3). parts adds or corrects entries: '
     'up to 150 {refs, library?, mpn?, manufacturer?, description?, datasheet?, lcsc?, note?}, each field '
     'given overriding the import\'s; refs on one drawing only. A part the import names no number for is '
     'refused saying so: look it up and give mpn. Each taken part says whether it is complete (missing '
     'datasheet, maker, LCSC number or 3D model listed, for later). Then save_library (no approval), '
     'swap_part with swaps, and check the footprints against their datasheets with check_layout: only '
     'those that differ go to him.',
-    obj({'work_copy_id': S, 'library_copy_id': S, 'all_parts': B, 'parts': array(MAP)},
+    obj({'work_copy_id': S, 'library_copy_id': S, 'all_parts': B, 'parts': array(MAP), 'test_pads': array(S)},
         ('work_copy_id', 'library_copy_id')),
     obj({'taken': array(MAP), 'refused': array(MAP), 'library_copy_id': S, 'work_copy_revision': S,
-         'swaps': array(MAP), 'finished': MAP, 'to_check': array(S), 'left': array(MAP), 'next': S},
+         'swaps': array(MAP), 'finished': MAP, 'to_check': array(S), 'left': array(MAP), 'not_parts': MAP,
+         'next': S},
         ('taken', 'refused', 'library_copy_id')),
     SideEffect.NONE, FAILURES)
 

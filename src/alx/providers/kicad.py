@@ -50,8 +50,8 @@ from alx.providers.kicad_copper import (
     SOLVER_GRID_M, GeometryJudgement, stackup, extract, geometry, fasthenry_input,
     solver_nonconverged, parse_impedance, wheeler,
 )
-from alx.providers.kicad_library_parts import FIELDS, is_firefli, is_library_id
-from alx.providers.kicad_swap import off_library_parts
+from alx.providers.kicad_library_parts import FIELDS, is_firefli, is_library_id, part_name, ref_order
+from alx.providers.kicad_swap import off_library_parts, out_of_bom_script
 
 # The fields a change order shows beside a library part: its maker, part number and LCSC number.
 EXTRA_FIELDS = FIELDS[5:]
@@ -4763,7 +4763,7 @@ class KiCadProvider:
         if board_meta.get('library') or board_meta.get('taint'):
             raise KiCadError('arguments_unusable', {'detail': 'work_copy_id is the board copy the parts are on'})
         parts = plain(arguments.get('parts'))
-        used, left = [], []
+        used, left, holes, pads = [], [], [], []
         nets = board_nets((board_root / 'project' / board_meta['board']).read_text())
         if arguments.get('all_parts'):
             # Every part the intake plan can take as the import carries it, in one call (Friedl, 4 Dec
@@ -4776,6 +4776,8 @@ class KiCadProvider:
             plan = intake_plan(board_root / 'project', library_root, nets)
             used = [{'refs': entry['refs'], 'part': entry['in_library'], 'already_in_library': True}
                     for entry in plan if entry['in_library']]
+            holes = [ref for entry in plan if entry.get('not_a_part') == 'hole' for ref in entry['refs']]
+            pads = [ref for entry in plan if entry.get('not_a_part') == 'test_pad' for ref in entry['refs']]
             # A part drawn in several units is taken and swapped by her, unit by unit: one edit for
             # every part would put one unit on the new symbol and leave the other (P0026: U2, an
             # STM32 in two units on two symbols).
@@ -4791,7 +4793,19 @@ class KiCadProvider:
                 {'refs': entry['refs'], 'library': entry['library']}
                 for entry in plan if entry['mpn'] and not entry['in_library']
                 and not any(ref in held for ref in entry['refs'])]
-        if not isinstance(parts, list) or not (parts or used) or len(parts) > 150:
+        # Test pads she names (P0026 J1, J3: four-pad "headers" the client uses as test points).
+        try:
+            named_pads = expand_refs(plain(arguments.get('test_pads')) or [])
+        except ValueError as error:
+            raise KiCadError('arguments_unusable', {'detail': 'test_pads: %s' % error}) from error
+        pads += [ref for ref in named_pads if ref not in pads]
+        not_parts = {}
+        if holes or pads:
+            not_parts = self._not_parts(board_root, board_meta, holes, pads)
+            used += not_parts.pop('hooks')
+        if parts is None and (used or not_parts.get('refs')):
+            parts = []
+        if not isinstance(parts, list) or len(parts) > 150 or not (parts or used or not_parts.get('refs')):
             raise KiCadError('arguments_unusable', {'detail': (
                 'all_parts: true takes every part the import names a part number for; or parts: up to 150 '
                 '{refs, library?, mpn?, manufacturer?, description?, datasheet?, lcsc?, note?}, each field '
@@ -4941,7 +4955,12 @@ class KiCadProvider:
                 shutil.rmtree(scratch, ignore_errors=True)
             revision = self._revision(lib_root, lib_meta)
         swaps = [{'refs': entry['refs'], 'part': entry['part']} for entry in taken]
-        if arguments.get('all_parts') and swaps:
+        if not_parts.get('refs'):
+            # Holes and plain test pads leave the BOM; they stay on the sheet and the board as drawn.
+            edited = self.edit({'work_copy_id': arguments['work_copy_id'], 'intent': [],
+                                'script': out_of_bom_script(not_parts['refs'])})
+            not_parts['work_copy_revision'] = edited.get('work_copy_revision')
+        if arguments.get('all_parts') and (swaps or not_parts):
             # Taken, saved and swapped in the one call (P0026 rerun, 4 Dec 2026: 56 parts taken, then
             # held back from the board "pending qualification"; Friedl: take them as they are and
             # check after). What did not go through says so; the take itself stays.
@@ -4956,6 +4975,7 @@ class KiCadProvider:
                 finished['stopped'] = {'code': str(error), **dict(error.recovery or {})}
             return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
                     'work_copy_revision': revision, 'swaps': swaps, 'finished': finished, 'left': left,
+                    'not_parts': not_parts,
                     'to_check': [entry['part'] for entry in taken if entry.get('check_footprint')],
                     'next': ('saved to the library and swapped on the schematic. Check only to_check against '
                              'their datasheets with check_layout (common packages are not checked) and tell him '
@@ -4965,11 +4985,56 @@ class KiCadProvider:
                              'taken into the library copy; saving or swapping stopped: finished.stopped says why')}
         return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
                 'work_copy_revision': revision,
-                'swaps': swaps,
-                'next': ('save_library the library copy (no approval), then swap_part with these swaps. Then '
+                'swaps': swaps, 'not_parts': not_parts,
+                'next': 'done: not_parts says which are holes, plain pads and test point parts' if not swaps else ('save_library the library copy (no approval), then swap_part with these swaps. Then '
                          'check the taken footprints marked check_footprint against their datasheets with '
                          'check_layout (common packages are not checked), and tell him only those that differ (a client-report note, or a fix he chooses); give what each '
                          'refused part says it needs and take it again')}
+
+    def _not_parts(self, board_root, board_meta, holes, pads):
+        """Holes and test pads, which are not parts (Friedl, 4 Dec 2026): each test pad gets his
+        largest FireFli test point part that has room where it is (a hook to clip on), otherwise it
+        stays the client's plain pad; holes and plain pads leave the BOM."""
+        from alx.providers.kicad_import import pad_room
+        from alx.providers.kicad_index import board_index
+        index = board_index((board_root / 'project' / board_meta['board']).read_text())
+        hooks, plain_pads = [], []
+        candidates = self._test_hooks()
+        for ref in pads:
+            fits = next((part for part, size in candidates if pad_room(index, ref, size)), None)
+            if fits:
+                hooks.append({'refs': [ref], 'part': fits, 'already_in_library': True, 'test_hook': True})
+            else:
+                plain_pads.append(ref)
+        return {'hooks': hooks, 'refs': sorted(set(holes) | set(plain_pads), key=ref_order),
+                'holes': holes, 'plain_pads': plain_pads,
+                'test_hooks': {entry['refs'][0]: entry['part'] for entry in hooks}}
+
+    def _test_hooks(self):
+        """His FireFli test point parts with one pad, largest first, with that pad's size."""
+        from alx.providers.kicad_import import library_rows
+        try:
+            library = self._firefli_library()
+        except KiCadError:
+            return []
+        found = []
+        for name, table in library_rows(library).items():
+            for row in table:
+                if not re.search(r'(?i)test\s*point', row.get('Description', '')):
+                    continue
+                footprint = str(row.get('Footprint') or '')
+                if ':' not in footprint:
+                    continue
+                pretty, fp_name = footprint.split(':', 1)
+                path = library / 'footprints' / (pretty + '.pretty') / (fp_name + '.kicad_mod')
+                try:
+                    sizes = re.findall(r'\(pad "[^"]*" smd \w+.*?\(size ([\d.]+) ([\d.]+)\)', path.read_text(), re.S)
+                except OSError:
+                    continue
+                if len(sizes) == 1:
+                    w, h = (float(v) for v in sizes[0])
+                    found.append((-w * h, '%s:%s' % (name, part_name(row['MPN'])), (w, h)))
+        return [(part, size) for _area, part, size in sorted(found)]
 
     def _take_saved(self, ready_parts, scratch, library, real_library, refused, taken, executed):
         """Each footprint saved from the board, with its symbol and catalogue line, into the library copy."""

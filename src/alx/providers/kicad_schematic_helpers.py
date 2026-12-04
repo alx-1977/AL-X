@@ -1683,6 +1683,25 @@ class Sheet:
         after = set(self.symbol(ref)["pins"].values())
         return sorted(set(before.values()) - after)
 
+    def leave_out_of_bom(self, ref):
+        """Mark a symbol as not a part: out of the BOM and the placement file, kept on the sheet and
+        the board with its connections (a hole or a test pad; Friedl, 4 Dec 2026)."""
+        root, spans = self._view()
+        found = [s for s in _children(root, "symbol") if self._ref(s) == ref]
+        if not found:
+            raise self._missing(ref)
+        for unit in range(len(found)):
+            root, spans = self._view()
+            symbol = [s for s in _children(root, "symbol") if self._ref(s) == ref][unit]
+            start, end = spans[id(symbol)]
+            block = self.text[start:end]
+            if _re.search(r"\(in_bom (?:yes|no)\)", block):
+                block = _re.sub(r"\(in_bom (?:yes|no)\)", "(in_bom no)", block, count=1)
+            else:
+                where = block.index("(uuid ") if "(uuid " in block else block.index("(property")
+                block = block[:where] + "(in_bom no)\n\t\t" + block[where:]
+            self.text = self.text[:start] + block + self.text[end:]
+
     def _ensure_lib(self, lib_id):
         root, spans = self._view()
         if lib_id in self._libs(root):

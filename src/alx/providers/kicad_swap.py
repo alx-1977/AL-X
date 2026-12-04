@@ -74,6 +74,9 @@ def _placed(folder: Path):
             # Not fitted (DNP) is the symbol's own flag, kept beside its fields.
             dnp = any(len(n.children) > 1 and str(n.children[1]) == 'yes' for n in symbol.named('dnp'))
             fields['dnp'] = 'yes' if dnp else 'no'
+            # Left out of the BOM: a hole or a test pad, not a part (Friedl, 4 Dec 2026).
+            out_of_bom = any(len(n.children) > 1 and str(n.children[1]) == 'no' for n in symbol.named('in_bom'))
+            fields['in_bom'] = 'no' if out_of_bom else 'yes'
             # The cached drawing it is drawn from: lib_name before lib_id, as KiCad reads it.
             lib_name = [str(n.children[1]) for n in symbol.named('lib_name') if len(n.children) > 1][:1]
             fields['drawing'] = lib_name[0] if lib_name else lib_id[0] if lib_id else ''
@@ -118,10 +121,12 @@ def unit_counts(folder: Path) -> dict[str, int]:
 
 
 def off_library_parts(folder: Path) -> list[tuple[str, str]]:
-    """(reference, library ID) of every placed part that is not a FireFli library part."""
+    """(reference, library ID) of every placed part that is not a FireFli library part. A symbol left
+    out of the BOM is a hole or a test pad, not a part."""
     from alx.providers.kicad_library_parts import is_firefli
     return sorted((ref, part['lib_id']) for ref, part in placed_parts(folder).items()
-                  if not is_firefli(part['lib_id']) and not part['lib_id'].startswith('power:'))
+                  if not is_firefli(part['lib_id']) and not part['lib_id'].startswith('power:')
+                  and part['fields'].get('in_bom') != 'no')
 
 
 SHOWN_CHANGES = 60
@@ -211,6 +216,22 @@ print(json.dumps({"swapped": done, "joined": joined}))
 ''' % (dict(sorted(parts.items())),)
 
 
+def out_of_bom_script(refs: list[str]) -> str:
+    """Each named symbol left out of the BOM where it stands, in one edit: a hole or a test pad."""
+    return '''import json
+refs, done = %r, []
+for name in sheets():
+    s = sheet(name)
+    here = sorted({item["ref"] for item in s.symbols() if item["ref"] in refs})
+    for ref in here:
+        s.leave_out_of_bom(ref)
+        done.append(ref)
+    if here:
+        s.save()
+print(json.dumps({"out_of_bom": done}))
+''' % (sorted(refs),)
+
+
 def board_script_many(groups: list[tuple[list[str], str, dict[str, str], tuple]]) -> str:
     """Each group (refs, footprint, fields, keep) takes its footprint in place, every pad keeping its
     net, with the new part's fields; refs in keep already have the footprint and take only the fields.
@@ -236,5 +257,5 @@ def board_fields(fields: dict[str, str]) -> dict[str, str]:
             if name not in NOT_ON_BOARD and not name.startswith(('ki_', 'Sim.'))}
 
 
-__all__ = ['unit_counts', 'board_fields', 'board_script_many', 'off_library_parts', 'placed_parts',
+__all__ = ['unit_counts', 'out_of_bom_script', 'board_fields', 'board_script_many', 'off_library_parts', 'placed_parts',
            'schematic_script_many', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs', 'symbol_changes']

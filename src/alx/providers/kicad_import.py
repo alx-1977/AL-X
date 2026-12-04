@@ -81,7 +81,7 @@ def parts_off_library(project: Path) -> list[dict[str, Any]]:
     """Every placed part that is not a FireFli library part: what it is and what it is drawn on."""
     out = []
     for ref, part in sorted(placed_parts(project).items(), key=lambda item: ref_order(item[0])):
-        if is_firefli(part['lib_id']) or part['lib_id'].startswith('power:'):
+        if is_firefli(part['lib_id']) or part['lib_id'].startswith('power:') or part['fields'].get('in_bom') == 'no':
             continue
         fields = part['fields']
         out.append({'ref': ref, 'lib_id': part['lib_id'], 'value': _value(fields),
@@ -264,6 +264,33 @@ GENERIC_LETTERS = ('TP', 'MH', 'H', 'FID')
 PLACEHOLDERS = ('na', 'n/a', 'none', 'tbd', 'tba', '-', '--', 'dnp', 'nf', 'not fitted', '?')
 
 
+def not_a_part(ref: str, fields: dict[str, str]) -> str | None:
+    """'hole' or 'test_pad' for what an import draws as a part but is only copper and a drill
+    (Friedl, 4 Dec 2026: mounting holes are not parts, they are holes; P0026's MH1-MH4 and TP1-TP10
+    were left off the library stretch after stretch). Anything else is a part: None."""
+    letters = _letters(ref)
+    said = ' '.join(str(fields.get(name) or '') for name in ('Value', 'Description')).casefold()
+    if letters in ('MH', 'H') or re.search(r'mounting\s*hole', said):
+        return 'hole'
+    if letters == 'TP' or re.search(r'test\s*(point|pad)', said):
+        return 'test_pad'
+    return None
+
+
+# How Altium's vault names a footprint drawn from a maker's datasheet: FP-<part>-MFG
+# (FP-LTST-C190GKT-MFG). Other names (MY_1X08, SOIC127P600X175-8N) name a package, not a part.
+_MAKER_FOOTPRINT = re.compile(r'(?i)FP-([A-Z0-9][A-Z0-9.+-]{4,}?)-MFG')
+
+
+def footprint_part(footprint: str) -> str:
+    """The part number an imported footprint is named after (LTST-C190GKT), or ''. A hint beside a
+    part the import names no number for, never its number: P0026's blue and red LEDs sit on the
+    green one's footprint."""
+    found = _MAKER_FOOTPRINT.fullmatch(str(footprint or '').split(':')[-1].strip())
+    name = found.group(1) if found else ''
+    return name if re.search(r'[A-Za-z]', name) and re.search(r'\d', name) and not common_package(name) else ''
+
+
 def _net_key(name: str) -> str:
     return re.sub(r'^[+/~]+', '', str(name).rsplit('/', 1)[-1]).casefold()
 
@@ -373,6 +400,86 @@ def _described(entry: dict[str, Any], rows: dict[str, list[dict[str, str]]]) -> 
     return [item for _score, _mpn, item in sorted(scored)[:3]]
 
 
+def _segment_gap(box, a, b) -> float:
+    """Distance from a box (x0, y0, x1, y1) to the segment a-b; 0 when they touch."""
+    x0, y0, x1, y1 = box
+
+    def point_gap(p):
+        dx = max(x0 - p[0], 0.0, p[0] - x1)
+        dy = max(y0 - p[1], 0.0, p[1] - y1)
+        return (dx * dx + dy * dy) ** 0.5
+
+    def to_segment(p):
+        vx, vy = b[0] - a[0], b[1] - a[1]
+        length = vx * vx + vy * vy
+        t = 0.0 if not length else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / length))
+        qx, qy = a[0] + t * vx, a[1] + t * vy
+        return ((p[0] - qx) ** 2 + (p[1] - qy) ** 2) ** 0.5
+
+    # Sampled along the segment as well, so a segment crossing the box reads as touching it.
+    steps = max(1, int((((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5) / 0.05))
+    along = min(point_gap((a[0] + (b[0] - a[0]) * i / steps, a[1] + (b[1] - a[1]) * i / steps))
+                for i in range(steps + 1))
+    corners = min(to_segment(c) for c in ((x0, y0), (x0, y1), (x1, y0), (x1, y1)))
+    return min(along, corners)
+
+
+def _pad_box(pad, rotation) -> tuple:
+    """A pad's extent as a box: its size turned with its part (a part at an odd angle is boxed by
+    its longest side, never smaller than it is)."""
+    w, h = (float(v) for v in pad.get('size') or (0, 0))
+    turn = float(rotation or 0) % 180
+    if abs(turn - 90) < 1:
+        w, h = h, w
+    elif turn > 1:
+        w = h = max(w, h)
+    x, y = (float(v) for v in pad['at'])
+    return (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+
+
+def pad_room(index: dict, ref: str, size: tuple, clearance: float = 0.2) -> bool:
+    """Whether a pad of size (w, h) fits where this test point's pad is, either way round, clear of
+    every other net's copper on its side by the clearance (Friedl, 4 Dec 2026: his test hooks where
+    they fit, otherwise a plain pad like the client's)."""
+    objects = index['objects']
+    part = next((o for o in objects if o['kind'] == 'part' and o.get('ref') == ref), None)
+    own = [o for o in objects if o['kind'] == 'pad' and o.get('ref') == ref]
+    if part is None or len(own) != 1:
+        return False
+    layer = 'B.Cu' if part.get('side') == 'B' else 'F.Cu'
+    net = own[0].get('net') or None
+    rotations = {o['ref']: o.get('rotation') for o in objects if o['kind'] == 'part'}
+
+    def on_layer(layers):
+        return layer in layers or '*.Cu' in layers or ('F&B.Cu' in layers)
+
+    x, y = (float(v) for v in own[0]['at'])
+    for w, h in (size, size[::-1]):
+        box = (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+        clear = True
+        for o in objects:
+            if o.get('ref') == ref or (net and o.get('net') == net):
+                continue
+            if o['kind'] == 'pad' and on_layer(o.get('layers') or ()):
+                other = _pad_box(o, rotations.get(o.get('ref')))
+                gap_x = max(other[0] - box[2], box[0] - other[2], 0.0)
+                gap_y = max(other[1] - box[3], box[1] - other[3], 0.0)
+                gap = (gap_x * gap_x + gap_y * gap_y) ** 0.5
+            elif o['kind'] == 'track' and o.get('layer') == layer and o.get('start') and o.get('end'):
+                gap = _segment_gap(box, o['start'], o['end']) - float(o.get('width') or 0) / 2
+            elif o['kind'] == 'via' and on_layer(o.get('layers') or ('F.Cu', 'B.Cu')) or (
+                    o['kind'] == 'via' and not o.get('layers')):
+                gap = _segment_gap(box, o['at'], o['at']) - float(o.get('size') or 0) / 2
+            else:
+                continue
+            if gap < clearance:
+                clear = False
+                break
+        if clear:
+            return True
+    return False
+
+
 def board_nets(board_text: str) -> frozenset:
     """The board's net names, as compared with a part's value (a test point valued 3V3)."""
     return frozenset(_net_key(name) for name in re.findall(r'\(net \d+ "((?:[^"\\]|\\.)*)"\)', board_text)
@@ -392,9 +499,21 @@ def intake_plan(project: Path, library: Path | None, nets: frozenset = frozenset
             index.setdefault(_key(row.get('MPN', '')), '%s:%s' % (name, part_name(row.get('MPN', ''))))
     groups: dict[tuple, dict[str, Any]] = {}
     for ref, part in sorted(placed_parts(project).items(), key=lambda item: ref_order(item[0])):
-        if is_firefli(part['lib_id']) or part['lib_id'].startswith('power:') or _chip_passive(ref, part['fields']):
+        if (is_firefli(part['lib_id']) or part['lib_id'].startswith('power:') or _chip_passive(ref, part['fields'])
+                or part['fields'].get('in_bom') == 'no'):
             continue
         data = import_data(part['fields'], ref, nets)
+        kind = not_a_part(ref, part['fields'])
+        if kind:
+            # Holes and test pads are one entry each kind: none is a part to look up.
+            key = (kind,)
+            if key in groups:
+                groups[key]['refs'].append(ref)
+            else:
+                groups[key] = {'refs': [ref], 'not_a_part': kind, 'mpn': '', 'value': _value(part['fields']),
+                               'footprint': part['fields'].get('Footprint', ''), 'library': '', 'in_library': None,
+                               'similar': [], 'missing': []}
+            continue
         key = (part['lib_id'], part['drawing'], part['fields'].get('Footprint', ''), data['mpn'] or _value(part['fields']))
         if key in groups:
             groups[key]['refs'].append(ref)
@@ -405,6 +524,8 @@ def intake_plan(project: Path, library: Path | None, nets: frozenset = frozenset
                        'in_library': found,
                        'similar': [] if found else _similar(data['mpn'], rows, '') if data['mpn'] else None,
                        'missing': [name for name in ('mpn', 'manufacturer', 'datasheet') if not data[name]]}
+        if not data['mpn'] and footprint_part(groups[key]['footprint']):
+            groups[key]['footprint_names'] = footprint_part(groups[key]['footprint'])
     for entry in groups.values():
         if entry['similar'] is None:
             entry['similar'] = _described(entry, rows)
