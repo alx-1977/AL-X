@@ -46,8 +46,10 @@ class PartNumbers(unittest.TestCase):
         self.assertEqual(decode("CC0402CRNPO9BNR50")["capacitance"], "0.5 pF")
 
     def test_parts_outside_his_brand_rule_are_not_offered(self):
+        # 1206 is in the library since P0026 (4 Dec 2026); 0201 is not.
+        self.assertEqual(decode("HMK316B7104KL-T")["size"], "1206")
         # Taiyo Yuden C0G (YAGEO for C0G), YAGEO X7R, a size the generator has no footprint for.
-        for mpn in ("UMK105CG4R7CV-F", "CC0402KRX7R9BB104", "TMK316B7105KL-T", "GRM155R71C104KA88D"):
+        for mpn in ("UMK105CG4R7CV-F", "CC0402KRX7R9BB104", "JMK063BJ104KP-F", "GRM155R71C104KA88D"):
             self.assertIsNone(decode(mpn), mpn)
 
     def test_the_generator_gets_the_part_where_its_maker_is_listed(self):

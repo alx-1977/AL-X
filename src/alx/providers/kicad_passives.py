@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # Sizes the generator has footprints for (generator/capacitors.py FOOTPRINTS).
-TAIYO_SIZE = {'105': '0402', '107': '0603', '212': '0805', '325': '1210', '432': '1812'}
+TAIYO_SIZE = {'105': '0402', '107': '0603', '212': '0805', '316': '1206', '325': '1210', '432': '1812'}
 TAIYO_VOLTS = {'A': 4.0, 'J': 6.3, 'L': 10.0, 'E': 16.0, 'T': 25.0, 'G': 35.0, 'U': 50.0, 'H': 100.0}
 TAIYO_DIELECTRIC = {'BJ': 'X5R', 'B7': 'X7R'}
 TAIYO_TOLERANCE = {'J': '±5%', 'K': '±10%', 'M': '±20%'}
@@ -38,8 +38,8 @@ YAGEO_THICKNESS = {'0402': '0.5 mm', '0603': '0.8 mm'}
 ENOUGH_STOCK = 1000
 CACHE = Path('cache') / 'jlc-parts.sqlite3'   # inside the FireFli library, made by generator/lookup_lcsc.py
 
-_TAIYO = re.compile(r'^([AJLETGUH])MK(105|107|212|325|432)([A-Z]?)(BJ|B7)(\d{3}|\d?R\d+)([JKM])([A-Z])')
-_YAGEO = re.compile(r'^CC(0402|0603|0805|1210|1812)([BCDFGJK])[RK]NPO([056789AB])B[NB](\d{3}|\d?R\d+)$')
+_TAIYO = re.compile(r'^([AJLETGUH])MK(105|107|212|316|325|432)([A-Z]?)(BJ|B7)(\d{3}|\d?R\d+)([JKM])([A-Z])')
+_YAGEO = re.compile(r'^CC(0402|0603|0805|1206|1210|1812)([BCDFGJK])[RK]NPO([056789AB])B[NB](\d{3}|\d?R\d+)$')
 
 
 def picofarads(code: str) -> float:

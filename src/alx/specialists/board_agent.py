@@ -54,6 +54,7 @@ FACTS_SAVES = ("pins", "notes", "aliases", "description", "index", "fits")
 # took the ERC from 16 to 15 errors and nothing noticed). Fewer is better for each.
 MEASURES = ("erc_errors", "drc_errors", "parts_off_library")
 STALL_STOPS = ("call_limit", "time_limit")
+CALLS_LEFT_WARNING = 5
 # Actions whose work copy is a copy of the FireFli library, never the job's board copy (P0026
 # rerun: after copy_library the journal named the library copy as the job's copy, so the next
 # stretch was pointed at it and the stretch's check measured nothing).
@@ -103,6 +104,24 @@ def _facts_part(key: str) -> str | None:
         return ""
     part = arguments.get("part")
     return part if isinstance(part, str) else None
+
+
+def _with_calls_left(answer: str, left: int) -> str:
+    """An answer near the end of the stretch's calls says how many are left, so the stretch ends
+    with a report of what is done and what blocks it, not cut off mid-work (P0026 rerun: two
+    stretches ran out of calls with no report, and nobody could say why nothing moved)."""
+    if left > CALLS_LEFT_WARNING:
+        return answer
+    try:
+        returned = json.loads(answer)
+    except ValueError:
+        return answer
+    if not isinstance(returned, dict):
+        return answer
+    returned["stretch_calls_left"] = left
+    returned["stretch_note"] = ("this stretch is nearly out of calls: end it now with report_step, saying what "
+                                "is done, what is left and what is blocking it")
+    return json.dumps(returned, ensure_ascii=False, default=str)
 
 
 def _better(now: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
@@ -676,6 +695,7 @@ class BoardJobAgent(MechanicalWorker):
                 self._publish_status(job_id, activity)
                 if self._stop.is_set():
                     return stopped("stopped_by_alx")
+                answer = _with_calls_left(answer, max_calls - len(calls))
                 completion = self._complete(job_id, replace(request, tool_result=answer, tool_images=images))
         except BoardJobStopped:
             return stopped("stopped_by_alx")

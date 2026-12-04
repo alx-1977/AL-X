@@ -412,6 +412,16 @@ class BoardAgentTests(unittest.TestCase):
         logged = (Path(self.folder.name) / (job + ".model-calls.jsonl")).read_text().splitlines()
         self.assertGreaterEqual(len(logged), 8)
 
+    def test_a_stretch_near_its_last_call_is_told_to_report(self) -> None:
+        """P0026 rerun: stretches cut off at the call limit never said what blocked them."""
+        model = SessionModel([call({"action": "edit"})] * 7 + [report("blocked", "schematic")])
+        done = self.agent(model).work(job_id=None, brief="Clean up.", message=None, max_calls=7)
+        results = [json.loads(r.tool_result) for r in model.requests if r.tool_result]
+        self.assertNotIn("stretch_calls_left", results[0])
+        self.assertEqual([r.get("stretch_calls_left") for r in results[-6:]], [5, 4, 3, 2, 1, 0])
+        # Out of calls, it still has its turn to report what blocks it.
+        self.assertEqual(done["status"], "blocked")
+
     def test_saving_one_parts_facts_keeps_the_others_lookups(self) -> None:
         """P0026: every facts save threw away every other part's lookup, and each was asked again."""
         def dispatch(item):
