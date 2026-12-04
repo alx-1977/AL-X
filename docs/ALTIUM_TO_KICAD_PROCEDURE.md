@@ -9,7 +9,14 @@ Proven on P0005 (Teralec WEG_RS485), 19 Nov 2026. This is the order the work was
 - **KiCad's Python:** scripts that open a board run with it:
   `/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3`
 - **Status:** this is the specification for AL/X's import capability (step 4 of
-  `KICAD_TOOL_REBUILD_PLAN.md`).
+  `KICAD_TOOL_REBUILD_PLAN.md`). Built so far (D-087, 4 Dec 2026, after P0026):
+  - `start_import`: steps 1 (a root sheet's links only; pages side by side still need the
+    KiCad window), 2 and 3's comparison, 4.1's matching, and the 0 ohm/jumper list;
+  - `swap_part` with `swaps`: step 4.1's swap, schematic then board;
+  - `take_import_parts`: step 4.2, the import's own symbol and footprint with its 3D model;
+  - the schematic step of an import cannot be approved while a part is off the FireFli library.
+
+  Steps 5 to 13 are still done as described below.
 
 ## Rules for the whole job
 

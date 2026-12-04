@@ -29,7 +29,7 @@ BOARD_AGENT_KICAD_ACTIONS = tuple(item.value for item in (
     KiCadAction.INSPECT_SCHEMATIC, KiCadAction.TAKE_EDITS, KiCadAction.SELECT, KiCadAction.FIND_PART,
     KiCadAction.ADD_PART, KiCadAction.COPY_LIBRARY, KiCadAction.SWAP_PART,
     KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.SAVE_LIBRARY,
-    KiCadAction.SET_MODEL))
+    KiCadAction.SET_MODEL, KiCadAction.START_IMPORT, KiCadAction.MATCH_PASSIVES, KiCadAction.TAKE_IMPORT_PARTS))
 
 
 def board_agent_call_refusal(call: CapabilityCall) -> CapabilityAttempt | None:
@@ -50,7 +50,8 @@ DEFINITION = CapabilityDefinition(
     "schematic, then placement (D-082), following his preferences (ALX_Storage/Preferences), "
     "which it is always given. Run it as a planned step so you stay free for him. brief starts a "
     "job: what he asked in his words, the project, what done means for this step in a sentence "
-    "(from docs/BOARD_EDIT_DONE.md, which the agent cannot read) and anything he has already decided. Each stretch of its work ends with a report: the end of a "
+    "(from docs/BOARD_EDIT_DONE.md, which the agent cannot read) and anything he has already decided. An Altium "
+    "project starts from his own KiCad import of it (his step): the brief names the folder he saved it in. Each stretch of its work ends with a report: the end of a "
     "step (step_ready), a question it cannot settle from his drawings or datasheets (question), "
     "the end (done) or a dead end (blocked); report names the work copy and the revision. "
     "With job_id and pass set to presentation, run the one redraw-only pass after schematic step_ready. Then "

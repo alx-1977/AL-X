@@ -39,7 +39,7 @@ FAILURES = ('arguments_unusable', 'path_denied', 'unsupported_project', 'invalid
             'project_too_large', 'evidence_full', 'verification_failed', 'unavailable')
 FAILURES += ('engine_unavailable', 'engine_timeout', 'engine_failed', 'step_not_approved',
              'schematic_board_differ', 'board_not_clean', 'change_unmet', 'library_parts_required',
-             'change_order_required', 'library_part_incomplete')
+             'change_order_required', 'library_part_incomplete', 'import_needs_friedl', 'library_first')
 
 MAP = StructuredSchema(ValueKind.OBJECT)
 SECTION = obj({'before': S, 'after': S, 'changed': B, 'truncated': B})
@@ -88,6 +88,13 @@ TUNING = obj({'components': array(obj({'reference': S, 'values': array(N),
                                      ('reference', 'values', 'tolerance_fraction'))),
               'targets': array(TARGET), 'tie_margin': N})
 
+# What a check of a copy returns; library: the parts not on FireFli library parts (D-085).
+_CHECKED_FIELDS = {'work_copy_id': S, 'work_copy_revision': S,
+                   'custom_rule_citations': RULE_CITATIONS, 'work_copy_tainted': B, 'baseline_eligible': B,
+                   'totals': TOTALS, 'violations': array(GROUP), 'unconnected_items': array(GROUP),
+                   'schematic_parity': array(GROUP), 'erc': ERC, 'layout_rules': LAYOUT_RULES,
+                   'compared_to_original': MAP, 'errors_to_show': ERRORS}
+CHECKED = obj({**_CHECKED_FIELDS, 'library': MAP}, tuple(_CHECKED_FIELDS))
 _ACTION_DEFINITIONS = (
     CapabilityDefinition('check_kicad_board',
         'Run all-severity KiCad DRC with zone refill on a new isolated project copy. '
@@ -106,11 +113,7 @@ _ACTION_DEFINITIONS = (
         'DRC error (count) with a close-up view of the spot, its nets in red: KiCad shows him none '
         'until its own checker runs, so when you tell him of an error, show it (show_on_screen with '
         'that view); an edit report carries the same.',
-        obj({'project_dir': S, 'work_copy_id': S}, ()), obj({'work_copy_id': S, 'work_copy_revision': S,
-            'custom_rule_citations': RULE_CITATIONS, 'work_copy_tainted': B, 'baseline_eligible': B,
-            'totals': TOTALS, 'violations': array(GROUP), 'unconnected_items': array(GROUP),
-            'schematic_parity': array(GROUP), 'erc': ERC, 'layout_rules': LAYOUT_RULES,
-            'compared_to_original': MAP, 'errors_to_show': ERRORS}),
+        obj({'project_dir': S, 'work_copy_id': S}, ()), CHECKED,
         SideEffect.NONE, FAILURES),
     CapabilityDefinition('edit_kicad_work_copy',
         'Run one bounded Python script on the work copy. Declare intent as a list of postconditions. '
@@ -660,13 +663,53 @@ SWAP_PART = CapabilityDefinition('swap_part',
     'part; a moved pin is wired back); show him the schematic and approve_step schematic. The next call '
     'swaps the board footprints in place, every pad keeping its net and taking the part\'s fields. Every '
     'check of edit applies, and a refused swap is undone with why. side says which was done (none when '
-    'both already match).',
-    obj({'work_copy_id': S, 'refs': array(S), 'part': S}),
+    'both already match). swaps, instead of refs and part: several groups [{refs, part}] in one call '
+    '(match_passives gives them ready), the schematic in one edit and then the board in one edit.',
+    obj({'work_copy_id': S, 'refs': array(S), 'part': S, 'swaps': array(MAP)}, ('work_copy_id',)),
     obj({'work_copy_id': S, 'work_copy_revision': S, 'part': S, 'footprint': S, 'side': S,
          'swapped': array(S), 'next': S, 'stdout': S, 'stderr': S, 'change_report': CHANGE_REPORT,
          'before': TOTALS, 'after': TOTALS, 'steps': MAP,
          'not_library_parts': obj({'parts': array(S), 'detail': S}, ('parts', 'detail'))},
         ('work_copy_id', 'work_copy_revision', 'part', 'footprint', 'side', 'swapped', 'next')),
+    SideEffect.NONE, FAILURES)
+
+START_IMPORT = CapabilityDefinition('start_import',
+    'Start the clean-up of an Altium project he imported in KiCad (project_dir: the folder he saved the '
+    'import in), in one call: a new work copy whose root sheet takes the other pages as children (the '
+    'links Altium left to .SchDoc files point at the saved pages), checked as check checks a new copy. '
+    'import lists what the clean-up needs: parts_to_take (every part that is not a resistor or capacitor '
+    'and not on the FireFli library), passives (swaps: every resistor and capacitor already matched to a '
+    'FireFli part by value and size, ready for swap_part; unmatched: what has no match and why), and '
+    'option_parts (every 0 ohm link and jumper, the nets it joins and whether it is fitted: which are '
+    'fitted is his to say). An import copy lists every ERC error, not only new ones, and its schematic '
+    'cannot be approved while any part is not on the FireFli library (library_first). '
+    'import_needs_friedl: the pages sit side by side with no root sheet, which only the KiCad window joins; '
+    'tell him what detail says.',
+    obj({'project_dir': S}, ('project_dir',)),
+    obj({**_CHECKED_FIELDS, 'library': MAP, 'import': MAP}, (*_CHECKED_FIELDS, 'import')),
+    SideEffect.NONE, FAILURES)
+MATCH_PASSIVES = CapabilityDefinition('match_passives',
+    'A board copy\'s resistors and capacitors not yet on FireFli parts, matched by value and size with any '
+    'rated voltage, dielectric and tolerance the drawing gives (passives.swaps, ready for swap_part swaps), '
+    'and what has no match and why (passives.unmatched: add a capacitor with add_passive from find_part\'s '
+    'JLC candidates, then match again). option_parts: every 0 ohm link and jumper with its nets. Reads only.',
+    obj({'work_copy_id': S}, ('work_copy_id',)),
+    obj({'work_copy_id': S, 'work_copy_revision': S, 'passives': MAP, 'option_parts': array(MAP)},
+        ('work_copy_id', 'work_copy_revision', 'passives')),
+    SideEffect.NONE, FAILURES)
+TAKE_IMPORT_PARTS = CapabilityDefinition('take_import_parts',
+    'Take parts of an import into a copy_library work copy (library_copy_id) as the import drew them, the '
+    'way P0005 was converted: the symbol from the schematic, the footprint as placed on the board with its '
+    '3D model, renamed after the part number, with only FireFli\'s fields. work_copy_id is the board copy. '
+    'parts: up to 150 {refs, library (ICs, Semiconductors, Connectors, Misc, Inductors, Power ...), mpn, '
+    'manufacturer, description, datasheet, lcsc (empty when JLC does not stock it), note?}; refs on one '
+    'drawing only. Each taken part says whether it is complete (a part without an LCSC number or a 3D model '
+    'is listed as missing it, for him). Then save_library (no approval) and swap_part with swaps. A '
+    'footprint is checked against the datasheet land pattern with check_layout afterwards.',
+    obj({'work_copy_id': S, 'library_copy_id': S, 'parts': array(MAP)},
+        ('work_copy_id', 'library_copy_id', 'parts')),
+    obj({'taken': array(MAP), 'refused': array(MAP), 'library_copy_id': S, 'work_copy_revision': S, 'next': S},
+        ('taken', 'refused', 'library_copy_id')),
     SideEffect.NONE, FAILURES)
 
 ADD_PART = CapabilityDefinition('add_part',
@@ -818,6 +861,9 @@ class KiCadAction(str, Enum):
     COMPARE_PARTS = 'compare_parts'
     SEARCH_JLC = 'search_jlc'
     ADD_ALTERNATIVE = 'add_alternative'
+    START_IMPORT = 'start_import'
+    MATCH_PASSIVES = 'match_passives'
+    TAKE_IMPORT_PARTS = 'take_import_parts'
 
 
 # Each action keeps its own contract; the capability is one (D-074).
@@ -853,6 +899,9 @@ CONTRACTS = {
     KiCadAction.COMPARE_PARTS: COMPARE_PARTS,
     KiCadAction.SEARCH_JLC: SEARCH_JLC,
     KiCadAction.ADD_ALTERNATIVE: ADD_ALTERNATIVE,
+    KiCadAction.START_IMPORT: START_IMPORT,
+    KiCadAction.MATCH_PASSIVES: MATCH_PASSIVES,
+    KiCadAction.TAKE_IMPORT_PARTS: TAKE_IMPORT_PARTS,
 }
 # What changes nothing of Friedl's: reads, and edits of her own work copies.
 FREE_ACTIONS = tuple(item.value for item in (
@@ -863,7 +912,8 @@ FREE_ACTIONS = tuple(item.value for item in (
     KiCadAction.SELECT, KiCadAction.FIND_PART, KiCadAction.ADD_PART, KiCadAction.SWAP_PART,
     KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.CHANGE_ORDER, KiCadAction.SAVE_LIBRARY,
     KiCadAction.SET_MODEL, KiCadAction.CHECK_STOCK, KiCadAction.SEARCH_JLC, KiCadAction.ADD_ALTERNATIVE,
-    KiCadAction.COMPARE_PARTS))
+    KiCadAction.COMPARE_PARTS, KiCadAction.START_IMPORT, KiCadAction.MATCH_PASSIVES,
+    KiCadAction.TAKE_IMPORT_PARTS))
 # Free calls: every free action, and an export without drop-ins (1 Dec: an export needs no yes; a
 # drop-in on a build does). A routing approval does not exist (D-085) and is refused: as a read it
 # never takes his yes, which a later write_back needs.
@@ -945,6 +995,9 @@ def build_kicad_executors(provider, call_id_source):
                KiCadAction.OPEN_IN_KICAD: provider.open_in_kicad,
                KiCadAction.TAKE_EDITS: provider.take_edits,
                KiCadAction.SWAP_PART: provider.swap_part,
+               KiCadAction.START_IMPORT: provider.start_import,
+               KiCadAction.MATCH_PASSIVES: provider.match_passives,
+               KiCadAction.TAKE_IMPORT_PARTS: provider.take_import_parts,
                KiCadAction.ADD_PASSIVE: provider.add_passive,
                KiCadAction.PART_FACTS: provider.part_facts,
                KiCadAction.CHANGE_ORDER: provider.change_order,

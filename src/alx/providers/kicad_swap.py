@@ -139,15 +139,32 @@ def schematic_refs(placed: dict, refs: list[str]) -> list[str]:
 def schematic_script(refs: list[str], part: str) -> str:
     """Each named symbol becomes `part` where it stands; a pin that moved is joined back by a wire
     from where it was, so every connection stays (a FireFli R or C lands on the same points)."""
+    return schematic_script_many({ref: part for ref in refs})
+
+
+def schematic_script_many(parts: dict[str, str]) -> str:
+    """Each named symbol becomes its own part where it stands, as schematic_script, in one edit
+    (P0026: 156 resistors and capacitors in 24 groups)."""
     return '''import json
-wanted, part, done, joined = set(%r), %r, [], []
+parts, done, joined = %r, [], []
 for name in sheets():
     s = sheet(name)
-    here = [item for item in s.symbols() if item["ref"] in wanted and item["lib_id"] != part]
+    here = [item for item in s.symbols() if item["ref"] in parts and item["lib_id"] != parts[item["ref"]]]
     for item in here:
         before = item["pins"]
-        s.swap_symbol(item["ref"], part)
+        s.swap_symbol(item["ref"], parts[item["ref"]])
         after = s.symbol(item["ref"])["pins"]
+        if len(before) == 2 and set(before) == set(after):
+            # A two-pin part sits centred between the old pin ends (convert/schswap.py, P0005): a
+            # shorter part's joining wires then run inside the old span, never onto a wire beyond
+            # it (P0026: off-centre swaps left 30 T-joins on Altium wires).
+            old_mid = [sum(p[i] for p in before.values()) / 2 for i in (0, 1)]
+            new_mid = [sum(p[i] for p in after.values()) / 2 for i in (0, 1)]
+            shift = (round(old_mid[0] - new_mid[0], 4), round(old_mid[1] - new_mid[1], 4))
+            if shift != (0.0, 0.0):
+                x, y = s.symbol(item["ref"])["at"]
+                s.swap_symbol(item["ref"], parts[item["ref"]], at=(x + shift[0], y + shift[1]))
+                after = s.symbol(item["ref"])["pins"]
         for number, old in before.items():
             new = after.get(number)
             if new is not None and tuple(new) != tuple(old):
@@ -157,7 +174,7 @@ for name in sheets():
     if here:
         s.save()
 print(json.dumps({"swapped": done, "joined": joined}))
-''' % (sorted(refs), part)
+''' % (dict(sorted(parts.items())),)
 
 
 def board_script(refs: list[str], footprint: str, fields: dict[str, str], keep: tuple = ()) -> str:
@@ -179,10 +196,28 @@ print(json.dumps({"unconnected": unconnected}))
 ''' % (sorted(refs), sorted(keep), footprint.replace(':', '/', 1), fields)
 
 
+def board_script_many(groups: list[tuple[list[str], str, dict[str, str], tuple]]) -> str:
+    """board_script for several groups (refs, footprint, fields, keep) in one edit, poured once."""
+    return '''import json
+board, unconnected = load(), {}
+for refs, keep, footprint, fields in %r:
+    for ref in refs:
+        if ref not in keep:
+            got = replace_part(board, ref, footprint)
+            if got["unconnected"]:
+                unconnected[ref] = got["unconnected"]
+        for name, value in fields.items():
+            set_field(board, ref, name, value)
+refill(board)
+save(board)
+print(json.dumps({"unconnected": unconnected}))
+''' % ([(sorted(refs), sorted(keep), footprint.replace(':', '/', 1), fields) for refs, footprint, fields, keep in groups],)
+
+
 def board_fields(fields: dict[str, str]) -> dict[str, str]:
     return {name: value for name, value in fields.items()
             if name not in NOT_ON_BOARD and not name.startswith(('ki_', 'Sim.'))}
 
 
-__all__ = ['board_fields', 'board_script', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs',
+__all__ = ['board_fields', 'board_script', 'board_script_many', 'schematic_script_many', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs',
            'schematic_script', 'symbol_changes']

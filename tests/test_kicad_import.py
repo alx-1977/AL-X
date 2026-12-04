@@ -1,0 +1,249 @@
+"""An Altium import made workable mechanically (P0026, 4 Dec 2026).
+
+The board agent spent 1,711 calls on P0026 and never got its import onto the FireFli library:
+the sheet links named Altium's .SchDoc files, 125 searches matched resistors and capacitors by
+hand, and 99 other parts never reached the library. The real test replays the deterministic part
+of that job on his own import, and is skipped where KiCad, the FireFli library or the import is
+missing (CI).
+"""
+from __future__ import annotations
+
+import csv
+import json
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY_ROOT / "src"))
+sys.path.insert(0, str(REPOSITORY_ROOT / "tests"))
+
+from alx.providers import kicad_import as ki  # noqa: E402
+from alx.providers.kicad import _code_refusal  # noqa: E402
+from alx.providers.kicad_schematic_helpers import _GEOMETRY  # noqa: E402
+
+P0026_IMPORT = Path.home() / ("Library/Mobile Documents/com~apple~CloudDocs/ALX_Storage/Projects/"
+                              "P0026-bne-bmmc-3.6/hardware/kicad/BMMC_V3.5")
+FIREFLI = Path.home() / "Desktop/VSC/FireFli-KiCad-Lib"
+
+
+def _symbol(ref, value, footprint, lib_id="Mylib:Res", extra=()):
+    fields = [("Reference", ref), ("Value", value), ("Footprint", footprint), *extra]
+    props = "".join('\t\t(property "%s" "%s"\n\t\t\t(at 0 0 0)\n\t\t)\n' % pair for pair in fields)
+    return '\t(symbol\n\t\t(lib_id "%s")\n\t\t(at 10 10 0)\n%s\t)\n' % (lib_id, props)
+
+
+def _sheet(body="", uuid="00000000-0000-0000-0000-000000000001"):
+    return '(kicad_sch\n\t(version 20250114)\n\t(uuid "%s")\n%s)\n' % (uuid, body)
+
+
+class Values(unittest.TestCase):
+    def test_drawing_values_are_read(self):
+        for text, ohms in (("5k1", 5100), ("4R7", 4.7), ("10E", 10), ("0E", 0), ("100R", 100), ("2.2k", 2200),
+                           ("1M", 1e6), ("0 Ω", 0), ("10 ohm", 10)):
+            self.assertAlmostEqual(ki.resistance(text), ohms, msg=text)
+        for text, pf in (("100nF", 1e5), ("1uF", 1e6), ("4.7µF", 4.7e6), ("22p", 22), ("4u7", 4.7e6)):
+            self.assertAlmostEqual(ki.capacitance_pf(text), pf, msg=text)
+        self.assertIsNone(ki.resistance("ECA1VHG472"))
+        self.assertEqual(ki.size_of("lib:MY_0603", {}), "0603")
+        self.assertEqual(ki.size_of("lib:CAPC1608X90N", {}), "0603")
+        self.assertEqual(ki.size_of("lib:FP-RAD-TH-D_18", {}), None)
+
+
+class Sheets(unittest.TestCase):
+    def project(self, folder, *, side_by_side=False):
+        root = "aaaaaaaa-0000-0000-0000-000000000001"
+        child = "bbbbbbbb-0000-0000-0000-000000000002"
+        sheet_symbol = ('\t(sheet\n\t\t(at 0 0)\n\t\t(uuid "cccccccc-0000-0000-0000-000000000003")\n'
+                        '\t\t(property "Sheetname" "U_CAN"\n\t\t)\n\t\t(property "Sheetfile" "CAN.SchDoc"\n\t\t)\n'
+                        '\t\t(pin "TX" input\n\t\t)\n'
+                        '\t\t(instances\n\t\t\t(project "P"\n\t\t\t\t(path "/"\n\t\t\t\t\t(page "9")\n\t\t\t\t)\n\t\t\t)\n\t\t)\n\t)\n')
+        (folder / "MAIN.kicad_sch").write_text(_sheet("" if side_by_side else sheet_symbol, root))
+        # KiCad 10 saved the CAN page under the project's own name (P0026).
+        (folder / "board.kicad_sch").write_text(_sheet(
+            '\t(global_label "TX"\n\t\t(shape input)\n\t\t(property "Intersheetrefs" "x"\n\t\t)\n\t)\n'
+            '\t(global_label "OTHER"\n\t\t(shape input)\n\t)\n'
+            '\t(symbol\n\t\t(instances\n\t\t\t(project "P"\n\t\t\t\t(path "/%s"\n\t\t\t\t\t(reference "U1")\n'
+            '\t\t\t\t)\n\t\t\t)\n\t\t)\n\t)\n\t(sheet_instances\n\t\t(path "/"\n\t\t\t(page "1")\n\t\t)\n\t)\n' % child, child))
+        (folder / "board.kicad_pro").write_text(json.dumps({"schematic": {"top_level_sheets": [
+            {"filename": "board.kicad_sch", "name": "CAN", "uuid": child},
+            {"filename": "MAIN.kicad_sch", "name": "MAIN", "uuid": root}]}}))
+
+    def test_the_root_takes_the_other_pages_as_children(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.project(folder)
+            done = ki.repair_sheets(folder, "board")
+            self.assertTrue(done["repaired"])
+            self.assertEqual(done["children"][0]["page"], "CAN.kicad_sch")
+            self.assertEqual(done["children"][0]["from"], "board.kicad_sch")
+            root = (folder / "board.kicad_sch").read_text()
+            self.assertIn('"Sheetfile" "CAN.kicad_sch"', root)
+            self.assertIn('(path "/aaaaaaaa-0000-0000-0000-000000000001"', root)
+            can = (folder / "CAN.kicad_sch").read_text()
+            # A global label that is a sheet pin becomes hierarchical; another stays global.
+            self.assertIn('(hierarchical_label "TX"', can)
+            self.assertIn('(global_label "OTHER"', can)
+            self.assertNotIn("Intersheetrefs", can.split('(global_label "OTHER"')[0])
+            self.assertIn('(path "/aaaaaaaa-0000-0000-0000-000000000001/cccccccc-0000-0000-0000-000000000003"', can)
+            self.assertNotIn("sheet_instances", can)
+            self.assertFalse((folder / "MAIN.kicad_sch").exists())
+            pro = json.loads((folder / "board.kicad_pro").read_text())
+            self.assertEqual(pro["schematic"]["top_level_sheets"],
+                             [{"filename": "board.kicad_sch", "name": "Root", "uuid": "aaaaaaaa-0000-0000-0000-000000000001"}])
+
+    def test_pages_side_by_side_need_the_kicad_window(self):
+        """Procedure step 1: only KiCad's window joins pages with no root; never guessed at."""
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.project(folder, side_by_side=True)
+            with self.assertRaises(ki.ImportNeedsFriedl):
+                ki.repair_sheets(folder, "board")
+            pro = json.loads((folder / "board.kicad_pro").read_text())
+            pro["schematic"]["top_level_sheets"][1]["filename"] = "board.kicad_sch"
+            (folder / "board.kicad_pro").write_text(json.dumps(pro))
+            with self.assertRaises(ki.ImportNeedsFriedl):
+                ki.repair_sheets(folder, "board")
+
+
+class Passives(unittest.TestCase):
+    def library(self, folder):
+        (folder / "catalogue").mkdir()
+        with (folder / "catalogue" / "FireFli_Resistors.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, ["MPN", "Resistance", "Tolerance", "Package"])
+            writer.writeheader()
+            writer.writerow({"MPN": "RC0603FR-075K1L", "Resistance": "5.1kΩ", "Tolerance": "±1%", "Package": "0603 (1608 metric)"})
+            writer.writerow({"MPN": "RC0603JR-070RL", "Resistance": "0Ω (<50 mΩ)", "Tolerance": "jumper", "Package": "0603 (1608 metric)"})
+        with (folder / "catalogue" / "FireFli_Capacitors.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, ["MPN", "Capacitance", "Voltage", "Dielectric", "Package"])
+            writer.writeheader()
+            writer.writerow({"MPN": "UMK107B7104KAHT", "Capacitance": "100 nF", "Voltage": "50 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
+            writer.writerow({"MPN": "EMK107B7104KA", "Capacitance": "100 nF", "Voltage": "16 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
+
+    def test_each_is_matched_by_value_and_size_or_says_why_not(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.library(folder)
+            design = folder / "design"
+            design.mkdir()
+            (design / "a.kicad_sch").write_text(_sheet(
+                _symbol("R1", "${ALTIUM_VALUE}", "lib:MY_0603", extra=[("ALTIUM_VALUE", "5k1")])
+                + _symbol("R2", "0E", "lib:MY_0603")
+                + _symbol("R3", "47k", "lib:MY_0603")
+                + _symbol("C1", "100nF", "lib:MY_0603", "Mylib:Cap", extra=[("VOLTE", "25v")])
+                + _symbol("C2", "100nF", "lib:MY_0603", "Mylib:Cap")
+                + _symbol("C3", "100nF", "lib:MY_0603", "Mylib:Cap", extra=[("VOLTE", "100v")])
+                + _symbol("C4", "ECA1VHG472", "lib:FP-RAD-TH", "Mylib:Cap")))
+            found = ki.passive_matches(design, folder)
+            by_ref = {ref: swap["part"] for swap in found["swaps"] for ref in swap["refs"]}
+            self.assertEqual(by_ref, {"R1": "FireFli_Resistors:RC0603FR-075K1L", "R2": "FireFli_Resistors:RC0603JR-070RL",
+                                      "C1": "FireFli_Capacitors:UMK107B7104KAHT"})
+            needs = {ref: item["needs"] for item in found["unmatched"] for ref in item["refs"]}
+            self.assertIn("no FireFli resistor", needs["R3"])
+            # No rated voltage on the drawing and two parts in the library: the rail decides (AL/X).
+            self.assertIn("the rail it sits on decides", needs["C2"])
+            self.assertIn("meeting its rating", needs["C3"])
+            # A radial electrolytic is not a chip capacitor: it is a part to take, not a passive.
+            self.assertNotIn("C4", by_ref)
+            self.assertNotIn("C4", needs)
+            self.assertEqual(found["counted"], 6)
+
+
+class Helpers(unittest.TestCase):
+    def setUp(self):
+        self.ns = {}
+        exec(_GEOMETRY, self.ns)
+
+    def test_a_part_turned_and_mirrored_is_placed_as_kicad_places_it(self):
+        """P0026 R23: at 90 degrees, mirrored x; its second pin is where its wire ends."""
+        placed = self.ns["_placed"]
+        self.assertEqual(placed(["at", "101.6", "254", "90"], "x", 0.0, -10.16), (111.76, 254.0))
+        # Without a turn, the order never mattered.
+        self.assertEqual(placed(["at", "10", "10", "0"], "x", 0.0, 2.54), (10.0, 12.54))
+        self.assertEqual(placed(["at", "10", "10", "180"], "y", 2.54, 0.0), (12.54, 10.0))
+
+    def test_a_symbol_is_drawn_from_its_lib_name_first(self):
+        sx, key = self.ns["_sx"], self.ns["_drawing_key"]
+        root, _ = sx('(kicad_sch (symbol (lib_name "Cap ceramic_2") (lib_id "Mylib:Cap ceramic")) '
+                     '(symbol (lib_id "Mylib:Res")))')
+        first, second = [n for n in root if isinstance(n, list) and n[0] == "symbol"]
+        self.assertEqual((key(first), key(second)), ("Cap ceramic_2", "Mylib:Res"))
+
+
+class CodeIsNotEvidence(unittest.TestCase):
+    def test_her_own_program_and_the_conversion_scripts_are_refused(self):
+        """P0026: her KiCad tool's code was read 72 times, the conversion scripts 23."""
+        for path in ("~/Desktop/VSC/AL_X/src/alx/providers/kicad.py",
+                     "/Users/x/Library/Application Support/ALX/runtime-code/abc/src/alx/tools",
+                     "/Users/x/Desktop/VSC/FireFli-KiCad-Lib/convert/map.py"):
+            self.assertTrue(_code_refusal(path), path)
+        for path in ("/Users/x/Desktop/VSC/FireFli-KiCad-Lib/SCHEMATIC_STANDARD.md",
+                     "/Users/x/Desktop/VSC/FireFli-KiCad-Lib/tools/reference_p0005/redraw.py",
+                     str(REPOSITORY_ROOT / "docs" / "BOARD_EDIT_DONE.md")):
+            self.assertFalse(_code_refusal(path), path)
+
+
+@unittest.skipUnless(P0026_IMPORT.is_dir() and FIREFLI.is_dir()
+                     and Path("/Applications/KiCad/KiCad.app").is_dir(), "needs KiCad, the FireFli library and P0026")
+class P0026Replay(unittest.TestCase):
+    """The deterministic part of the P0026 job, from his own import, in a handful of calls."""
+
+    def test_the_import_reaches_the_library_in_a_few_calls(self):
+        from alx.bootstrap.kicad import build_kicad_runtime
+        from alx.contracts import CapabilityResultState
+        from alx.specialists.worker import _plain
+        from kicad_actions import kicad_call
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            shutil.copytree(P0026_IMPORT, root / "import")
+            runtime = build_kicad_runtime(lambda: "call", {"ALX_KICAD_DESIGN_ROOTS": str(root)}, root / "storage")
+
+            def call(action, **arguments):
+                return kicad_call(runtime.executors, action, arguments)
+            started = time.monotonic()
+            first = call("start_import", project_dir=str(root / "import"))
+            self.assertEqual(first.state, CapabilityResultState.SUCCEEDED, first.failure)
+            found = _plain(first.values)
+            work = found["work_copy_id"]
+            self.assertTrue(found["import"]["sheets"]["repaired"])
+            self.assertEqual(len(found["import"]["sheets"]["children"]), 6)
+            # Her own P0026 finding: R66 and R64 joined on the board only, the holes on the schematic only.
+            self.assertEqual(len(found["import"]["schematic_vs_board"]), 6)
+            self.assertEqual(found["erc"]["totals"]["error"], 88)
+            swaps = [{"refs": s["refs"], "part": s["part"]} for s in found["import"]["passives"]["swaps"]]
+            self.assertGreaterEqual(sum(len(s["refs"]) for s in swaps), 150)
+            self.assertEqual(len(found["import"]["option_parts"]), 37)
+            refused = call("approve_step", work_copy_id=work, work_copy_revision=found["work_copy_revision"],
+                           step="schematic")
+            self.assertEqual(refused.failure["code"], "library_first", refused.failure)
+            swapped = call("swap_part", work_copy_id=work, swaps=swaps)
+            self.assertEqual(swapped.state, CapabilityResultState.SUCCEEDED, swapped.failure)
+            self.assertEqual(_plain(swapped.values)["change_report"]["compared_to_original"]["new"], 0)
+            checked = _plain(call("check", work_copy_id=work).values)
+            self.assertEqual(checked["library"]["off_library_count"], 275 - sum(len(s["refs"]) for s in swaps))
+            library = _plain(call("copy_library").values)["work_copy_id"]
+            taken = call("take_import_parts", work_copy_id=work, library_copy_id=library, parts=[
+                {"refs": ["U15"], "library": "ICs", "mpn": "MCP2561FDT-E/SN", "manufacturer": "Microchip",
+                 "description": "CAN FD transceiver, SOIC-8",
+                 "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/20005167C.pdf", "lcsc": "C129897"},
+                {"refs": ["F1", "F2"], "library": "Misc", "mpn": "MF-RX300/72-0", "manufacturer": "Bourns",
+                 "description": "PTC resettable fuse, 72 V, 3 A hold",
+                 "datasheet": "https://www.bourns.com/docs/product-datasheets/mfrx72.pdf", "lcsc": ""}])
+            taken = _plain(taken.values)
+            self.assertEqual(taken["refused"], [])
+            parts = {item["part"]: item for item in taken["taken"]}
+            self.assertTrue(parts["FireFli_ICs:MCP2561FDT-E_SN"]["complete"])
+            # No LCSC number: listed for him, never a substitute chosen (procedure 4.6).
+            self.assertEqual(parts["FireFli_Misc:MF-RX300_72-0"]["missing"], ["LCSC"])
+            copy = runtime.provider._load(library)[0] / "project"
+            footprint = (copy / "footprints" / "FireFli_ICs.pretty" / "MCP2561FDT-E_SN.kicad_mod").read_text()
+            self.assertIn("(model", footprint)
+            self.assertNotIn("User.", footprint)
+            self.assertLess(time.monotonic() - started, 600)
+
+
+if __name__ == "__main__":
+    unittest.main()

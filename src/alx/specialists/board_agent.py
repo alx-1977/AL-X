@@ -127,6 +127,8 @@ your work against them before you report.
 - Read schematics with kicad inspect_schematic. Use sheet and area for a region, net for its \
 members, or ref for one symbol's pins and connections. Use inspect for the board and \
 read_reference for datasheets and other evidence files.
+- An Altium project is cleaned up from his KiCad import of it: start with kicad start_import on that \
+folder and follow its next.
 - At the start of a schematic job read /Users/friedlbasson/Desktop/VSC/FireFli-KiCad-Lib/SCHEMATIC_STANDARD.md. \
 Use a FireFli design block when one fits.
 - Define a block_grid, place parts with place_in_slot and mirror twin blocks with mirror_block.

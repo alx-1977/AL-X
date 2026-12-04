@@ -167,16 +167,26 @@ def _lib_outline(symbol):
     return points
 
 
+def _drawing_key(symbol):
+    """The cached drawing a placed symbol is drawn from: its lib_name when it has one, which KiCad
+    uses before lib_id (an Altium import names its variants so: P0026's "Cap ceramic_2" of
+    "Mylib+Rev+4:Cap ceramic"; read by lib_id, 48 of its symbols had the wrong pins)."""
+    named = _child(symbol, "lib_name")
+    return _unq(named[1]) if named else _unq(_child(symbol, "lib_id")[1])
+
+
 def _placed(at, mirror, x, y):
-    """A library point (y up) placed on the sheet (y down): mirrored, then turned."""
+    """A library point (y up) placed on the sheet (y down): turned, then mirrored on the sheet, as
+    KiCad places it. The order matters only for a part both turned 90 degrees and mirrored (P0026:
+    R23 at 90 degrees mirrored x was read with its second pin 20 mm from where its wire ends)."""
     sx, sy = x, -y
-    if mirror == "x":
-        sy = -sy
-    elif mirror == "y":
-        sx = -sx
     turn = _math.radians(-float(at[3]) if len(at) > 3 else 0.0)
     rx = sx * _math.cos(turn) - sy * _math.sin(turn)
     ry = sx * _math.sin(turn) + sy * _math.cos(turn)
+    if mirror == "x":
+        ry = -ry
+    elif mirror == "y":
+        rx = -rx
     return _r((float(at[1]) + rx, float(at[2]) + ry))
 
 
@@ -259,7 +269,7 @@ def _orientation_findings(text):
     root, _ = _sx(text)
     libs = {_unq(n[1]): n for n in _children(_child(root, "lib_symbols") or [], "symbol")}
     for symbol in _children(root, "symbol"):
-        lib = libs.get(_unq(_child(symbol, "lib_id")[1]))
+        lib = libs.get(_drawing_key(symbol))
         if lib is None:
             continue
         props = {_unq(p[1]): _unq(p[2]) for p in _children(symbol, "property")}
@@ -374,7 +384,7 @@ class Sheet:
         return {_unq(item[1]): item for item in _children(cache, "symbol")}
 
     def _symbol_pins(self, symbol, libs):
-        lib = libs.get(_unq(_child(symbol, "lib_id")[1]))
+        lib = libs.get(_drawing_key(symbol))
         if lib is None:
             return {}
         at, mirror = _child(symbol, "at"), _child(symbol, "mirror")
@@ -390,12 +400,16 @@ class Sheet:
                 return _unq(item[2])
         return ""
 
-    def symbols(self):
-        """List of dicts with ref, lib_id, value, at (x, y), rotation, mirror, uuid and pins {number: (x, y)}."""
+    def symbols(self, only=None):
+        """List of dicts with ref, lib_id, value, at (x, y), rotation, mirror, uuid and pins {number: (x, y)}.
+        only: just the symbols with that reference (P0026: one lookup worked out every pin of the
+        sheet's 200 symbols, and a 156-part swap ran out of time)."""
         root, _ = self._tree()
         libs = self._libs(root)
         found = []
         for symbol in _children(root, "symbol"):
+            if only is not None and self._ref(symbol) != only:
+                continue
             at = _child(symbol, "at")
             props = {_unq(p[1]): _unq(p[2]) for p in _children(symbol, "property")}
             mirror = _child(symbol, "mirror")
@@ -475,7 +489,7 @@ class Sheet:
         if not found:
             raise self._missing(ref)
         symbol = found[0]
-        return symbol, libs.get(_unq(_child(symbol, "lib_id")[1])), spans
+        return symbol, libs.get(_drawing_key(symbol)), spans
 
     def pin_direction(self, ref, pin):
         """The way a pin points out of its part on the sheet: (1, 0) right, (0, 1) down, ..."""
@@ -914,7 +928,7 @@ class Sheet:
         pins, bodies, ports, parts, values = [], [], [], [], {}
         for symbol in _children(root, "symbol"):
             name = self._ref(symbol)
-            lib = libs.get(_unq(_child(symbol, "lib_id")[1]))
+            lib = libs.get(_drawing_key(symbol))
             power = name.startswith("#")
             value = next((_unq(p[2]) for p in _children(symbol, "property") if _unq(p[1]) == "Value"), "")
             for number, point in self._symbol_pins(symbol, libs).items():
@@ -1297,7 +1311,7 @@ class Sheet:
 
     def symbol(self, ref):
         """One symbol by reference, as symbols() gives it."""
-        for item in self.symbols():
+        for item in self.symbols(only=ref):
             if item["ref"] == ref:
                 return item
         raise self._missing(ref)
@@ -1605,6 +1619,10 @@ class Sheet:
         start, end = spans[id(symbol)]
         block = self.text[start:end]
         block = block.replace('(lib_id %s)' % _child(symbol, "lib_id")[1], '(lib_id %s)' % _q(lib_id), 1)
+        # An imported symbol can name its drawing with lib_name, which KiCad uses before lib_id:
+        # left in place, the swapped symbol kept its old drawing (P0026: 30 Altium capacitors and
+        # resistors, ":Cap ceramic_2").
+        block = _re.sub(r'\n[ \t]*\(lib_name "(?:[^"\\]|\\.)*"\)', '', block, count=1)
         old_at = _child(symbol, "at")
         if at is not None or rotation is not None:
             x, y = at if at is not None else (float(old_at[1]), float(old_at[2]))

@@ -340,6 +340,30 @@ def _non_library_parts(folder):
     return found
 
 
+# AL/X's own program, wherever it runs from (P0026, 4 Dec 2026: the board agent read her KiCad
+# tool's code 72 times to work out what the tool could do).
+_ALX_CODE = Path(__file__).resolve().parents[3]
+
+
+def _code_refusal(location):
+    """Why a read of program code is refused, or '' for anything else. What an action does is in
+    its description and a refusal says what to send instead; the code is not evidence for a board."""
+    try:
+        place = Path(location).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return ''
+    pieces = place.parts
+    in_source = any(pieces[i:i + 2] == ('src', 'alx') for i in range(len(pieces) - 1))
+    if in_source or (place.is_relative_to(_ALX_CODE) and place.suffix == '.py'):
+        return ('that is AL/X\'s own program, not evidence for the board: what each kicad action does is in '
+                'its description, and a refusal says what to send instead. If no action does what the job '
+                'needs, say so with report_step question')
+    if place.suffix == '.py' and place.parent.name in ('convert', 'generator'):
+        return ('the library\'s conversion scripts are actions now: start_import, match_passives, swap_part '
+                'with swaps, take_import_parts, add_passive')
+    return ''
+
+
 def _library_file(folder, name):
     """A library's own file: KiCad's, its catalogue (catalogue/*.csv: every part's maker, MPN and
     LCSC number), its 3D models (3dmodels/*.3dshapes/*.step) and SPICE models (spice/*), and the
@@ -1218,6 +1242,10 @@ class KiCadProvider:
         from alx.providers.kicad_index import board_index
         from alx.providers.kicad_swap import (board_fields, board_script, expand_refs, library_fields,
                                               placed_symbols, schematic_refs, schematic_script)
+        if arguments.get('swaps') is not None:
+            if arguments.get('refs') is not None or arguments.get('part') is not None:
+                raise KiCadError('arguments_unusable', {'detail': 'give swaps, or refs and part, not both'})
+            return self._swap_many(arguments)
         try:
             refs = expand_refs(arguments.get('refs'))
         except ValueError as error:
@@ -1842,6 +1870,9 @@ class KiCadProvider:
             raise KiCadError('path_denied', {'detail': 'that is your session\'s own scratch folder; nothing of '
                                                        'his design is there. ' + self._where_things_are()})
         location = self._reference_location(arguments['path'])
+        refusal = _code_refusal(location)
+        if refusal:
+            raise KiCadError('path_denied', {'detail': refusal})
         placeholder = location.with_name('.' + location.name + '.icloud')
         if not location.exists() and not placeholder.is_file():
             # A refused place stays refused; only an allowed one that is missing gets the map.
@@ -3376,7 +3407,12 @@ class KiCadProvider:
                                                     'or work_copy_id (one of yours, checked again)'})
         if arguments.get('work_copy_id'):
             return self._check_copy(arguments['work_copy_id'])
-        source = self._project(arguments['project_dir'])
+        work_id, root, meta = self._new_board_copy(arguments['project_dir'])
+        return self._first_check(work_id, root, meta)
+
+    def _new_board_copy(self, project_dir, extra=None):
+        """A new work copy of his project folder, before any check of it."""
+        source = self._project(project_dir)
         if source.is_relative_to(self.work_root) or self.work_root.is_relative_to(source):
             raise KiCadError('path_denied')
         if not source.is_dir():
@@ -3392,8 +3428,12 @@ class KiCadProvider:
         shutil.copytree(source, root / 'project', ignore=_without_local_history(source))
         if design_inventory(source) != hashes or inventory(root / 'project') != hashes:
             raise KiCadError('original_changed')
-        meta = {'source': str(source), 'hashes': hashes, 'board': boards[0]}
+        meta = dict({'source': str(source), 'hashes': hashes, 'board': boards[0]}, **(extra or {}))
         (root / 'metadata.json').write_text(json.dumps(meta))
+        return work_id, root, meta
+
+    def _first_check(self, work_id, root, meta):
+        """The first check of a new copy, kept as its original (D-082)."""
         signatures = []
         result = self._drc(root, meta, signatures)
         self._remember_drc(root, meta, self._board_totals(result), signatures)
@@ -3426,11 +3466,24 @@ class KiCadProvider:
             signatures = []
             result = self._drc(root, meta, signatures)
             self._remember_drc(root, meta, self._board_totals(result), signatures)
-            result['erc'] = self._erc(root, meta, against_original=True)
+            # An import is cleaned up as a whole: its own errors are the work, so every one is
+            # listed (P0026: only errors new against the import were shown, and the agent ran
+            # its own ERC to see the 88 it was meant to clear).
+            result['erc'] = self._erc(root, meta, against_original=not meta.get('import'))
             result['layout_rules'] = self._layout_rules(root / 'project' / meta['board'])
             result['compared_to_original'] = self._compared(root, meta, signatures)
             result['errors_to_show'] = errors_to_show(work_copy_id, signatures)
+            result['library'] = self._library_summary(root / 'project')
             return dict(result, work_copy_id=work_copy_id, work_copy_revision=self._revision(root))
+
+    @staticmethod
+    def _library_summary(project):
+        """The placed parts not on a FireFli library part (D-085, library first)."""
+        from alx.providers.kicad_import import parts_off_library
+        off = parts_off_library(project)
+        return {'off_library_count': len(off),
+                'chip_passives': sum(1 for part in off if part['chip_passive']),
+                'refs': [part['ref'] for part in off][:120]}
 
     def copy_library(self, arguments):
         """A work copy of a KiCad library folder (the FireFli library), for footprint and symbol work.
@@ -4509,6 +4562,288 @@ class KiCadProvider:
                 'placement' if what == 'board' else what, what, what)
         return None
 
+    def _swap_many(self, arguments):
+        """swap_part for several groups at once, {refs, part} each: the schematic in one edit, then
+        (once he approved it) the board in one edit (P0026: 125 hand searches and edits for the
+        resistors and capacitors of one import)."""
+        from alx.providers.kicad_index import board_index
+        from alx.providers.kicad_swap import (board_fields, board_script_many, expand_refs, library_fields,
+                                              placed_symbols, schematic_refs, schematic_script_many)
+        groups = plain(arguments.get('swaps'))
+        if not isinstance(groups, list) or not groups or len(groups) > 120:
+            raise KiCadError('arguments_unusable', {'detail': 'swaps is a list of up to 120 {refs, part}'})
+        wanted: dict[str, str] = {}
+        for group in groups:
+            part = str((group or {}).get('part') or '').strip() if isinstance(group, dict) else ''
+            try:
+                refs = expand_refs(group.get('refs')) if isinstance(group, dict) else []
+            except ValueError as error:
+                raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
+            if not refs or not re.fullmatch(r'[^/\\:]+:[^/\\:]+', part):
+                raise KiCadError('arguments_unusable', {'detail': 'each swap is {refs, part}: part LIBRARY:NAME'})
+            twice = [ref for ref in refs if ref in wanted and wanted[ref] != part]
+            if twice:
+                raise KiCadError('arguments_unusable', {'detail': 'named for two parts: %s' % ', '.join(twice)})
+            wanted.update({ref: part for ref in refs})
+        work_copy_id = arguments['work_copy_id']
+        root, meta = self._load(work_copy_id)
+        if meta.get('library'):
+            raise KiCadError('arguments_unusable', {'detail': 'swap_part needs a board work copy'})
+        project = root / 'project'
+        revision = self._revision(root, meta)
+        fields = {}
+        for part in sorted(set(wanted.values())):
+            try:
+                fields[part] = library_fields(self._library_parts([part], project, 'symbols')[part])
+            except KiCadError as error:
+                if str(error) != 'arguments_unusable':
+                    raise
+                raise KiCadError('arguments_unusable', dict(error.recovery or {}, part=part, hint=(
+                    'a part made with add_passive, add_part or take_import_parts is in the library copy until '
+                    'it is saved: save_library the copy (no approval), then call swap_part again'))) from error
+            if not re.fullmatch(r'[^/\\:]+:[^/\\:]+', fields[part].get('Footprint', '')):
+                raise KiCadError('arguments_unusable', {'detail': '%s names no footprint (LIBRARY:NAME)' % part})
+        placed = placed_symbols(project)
+        unknown = sorted(ref for ref in wanted if ref not in placed)
+        if unknown:
+            raise KiCadError('arguments_unusable', {'detail': 'not on the schematic: %s' % ', '.join(unknown)})
+        pending = {ref: part for ref, part in wanted.items() if placed[ref][0] != part}
+        base = {'work_copy_id': work_copy_id, 'part': 'several', 'footprint': ''}
+        if pending:
+            by_part: dict[str, list[str]] = {}
+            for ref, part in pending.items():
+                by_part.setdefault(part, []).append(ref)
+            own: dict[str, str] = {}
+            try:
+                for part, refs in by_part.items():
+                    own.update({symbol: part for symbol in schematic_refs(placed, refs)})
+            except ValueError as error:
+                raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
+            edited = self.edit({'work_copy_id': work_copy_id, 'work_copy_revision': revision,
+                                'script': schematic_script_many(own), 'symbols': sorted(by_part),
+                                'intent': [{'op': 'swap', 'ref': ref, 'part': part} for ref, part in sorted(pending.items())]})
+            return dict(edited, **base, side='schematic', swapped=sorted(pending),
+                        next='show him the schematic and approve_step schematic; then swap_part again for the board')
+        index = board_index((project / meta['board']).read_text())
+        on_board = board_state(index)[0]
+        missing = sorted(ref for ref in wanted if ref not in on_board)
+        if missing:
+            raise KiCadError('arguments_unusable', {'detail': 'not on the board: %s (update the board from the '
+                                                    'schematic first)' % ', '.join(missing)})
+        has = {}
+        for o in index['objects']:
+            if o['kind'] == 'field' and o.get('ref') in wanted:
+                has.setdefault(o['ref'], {})[o['name']] = o['value']
+        board_groups, changing, moved = [], [], []
+        for part in sorted(set(wanted.values())):
+            refs = [ref for ref, p in wanted.items() if p == part]
+            footprint, on = fields[part]['Footprint'], board_fields(fields[part])
+            new_footprint = [ref for ref in refs if on_board[ref] != footprint]
+            to_change = [ref for ref in refs if ref in new_footprint
+                         or any(has.get(ref, {}).get(name) != value for name, value in on.items())]
+            if to_change:
+                board_groups.append((to_change, footprint, on, tuple(ref for ref in to_change if ref not in new_footprint)))
+                changing += to_change
+                moved += [(ref, footprint) for ref in new_footprint]
+        if not board_groups:
+            return dict(base, work_copy_revision=revision, side='none', swapped=[],
+                        next='every part named is already its part on the schematic and the board')
+        status = step_status(self._original_steps(root, meta), meta.get('approvals', {}),
+                             fingerprints(project, meta['board']))
+        if not ready(status, 'schematic'):
+            raise KiCadError('step_not_approved', {'needs': 'schematic', 'steps': status,
+                                                   'detail': 'show him the swapped schematic and approve_step '
+                                                             'schematic before the board changes'})
+        edited = self.edit({'work_copy_id': work_copy_id, 'work_copy_revision': revision,
+                            'script': board_script_many(board_groups),
+                            'footprints': sorted({footprint.replace(':', '/', 1) for _r, footprint, _f, _k in board_groups}),
+                            'intent': [{'op': 'swap', 'side': 'board', 'ref': ref, 'part': footprint}
+                                       for ref, footprint in moved]})
+        return dict(edited, **base, side='board', swapped=sorted(changing),
+                    next='check the board against his original')
+
+    def start_import(self, arguments):
+        """His Altium import (procedure step 0, his) made workable in a new work copy, in one call
+        (P0026, 4 Dec 2026: 1,711 calls and the import never reached the FireFli library).
+
+        The copy's root sheet takes its pages as children, then it is checked as any new copy
+        is, and the result lists what the clean-up needs: the parts not on the FireFli library,
+        each resistor and capacitor already matched by value and size (or why not), and every
+        0 ohm link and jumper with the nets it joins, for him to say which are fitted. The copy is
+        an import's: its checks list every ERC error, and the schematic step cannot be approved
+        while a part is not on the FireFli library."""
+        from alx.providers.kicad_import import (ImportNeedsFriedl, option_parts, parts_off_library,
+                                                passive_matches, repair_sheets)
+        work_id, root, meta = self._new_board_copy(arguments['project_dir'], {'import': True})
+        project = root / 'project'
+        try:
+            sheets = repair_sheets(project, Path(meta['board']).stem)
+        except ImportNeedsFriedl as error:
+            shutil.rmtree(root, ignore_errors=True)
+            raise KiCadError('import_needs_friedl', {'detail': error.detail}) from error
+        except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
+            shutil.rmtree(root, ignore_errors=True)
+            raise KiCadError('unsupported_project', {'detail': 'the import could not be read: %s' % error}) from error
+        result = self._first_check(work_id, root, meta)
+        off = parts_off_library(project)
+        try:
+            library = self._firefli_library()
+        except KiCadError:
+            library = None
+        passives = passive_matches(project, library) if library is not None else None
+        differences = self._parity(root, meta)
+        result['import'] = {
+            'sheets': sheets,
+            # Connections the schematic and the board disagree on, pin by pin: the board is the
+            # truth for connections (procedure, rules for the whole job). Net names that differ
+            # (Altium's against KiCad's) are not differences.
+            'schematic_vs_board': list(differences or [])[:40],
+            'parts_to_take': [part for part in off if not part['chip_passive']],
+            'passives': passives,
+            'option_parts': option_parts(project, (project / meta['board']).read_text()),
+            'next': ('swap_part with swaps from passives.swaps; add_passive what passives.unmatched needs; '
+                     'take_import_parts for parts_to_take (copy_library first, save_library after, then '
+                     'swap_part); ask him which option_parts are fitted'),
+        }
+        return result
+
+    def match_passives(self, arguments):
+        """A copy's resistors and capacitors not yet on FireFli parts, matched by value and size, and
+        its 0 ohm links and jumpers with the nets they join. Reads only."""
+        from alx.providers.kicad_import import option_parts, passive_matches
+        root, meta = self._load(arguments['work_copy_id'])
+        if meta.get('library'):
+            raise KiCadError('arguments_unusable', {'detail': 'match_passives reads a board work copy'})
+        project = root / 'project'
+        return {'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root, meta),
+                'passives': passive_matches(project, self._firefli_library()),
+                'option_parts': option_parts(project, (project / meta['board']).read_text())}
+
+    def take_import_parts(self, arguments):
+        """Parts of an import taken into a copy of the FireFli library as the import drew them: the
+        symbol from the schematic, the footprint as placed on the board with its 3D model, renamed
+        after the part number, with the maker's data AL/X gives (procedure step 4.2, as P0005 was
+        done; extract.py made a call). A part is one drawing: refs on different symbols or
+        footprints are refused, never merged."""
+        from alx.providers.kicad_eco import completeness
+        from alx.providers.kicad_import import (PART_DATA, add_catalogue_row, add_symbol, import_symbol, part_name,
+                                                same_drawing, tidy_footprint)
+        from alx.providers.kicad_passives import CACHE
+        from alx.providers.kicad_swap import expand_refs
+        parts = plain(arguments.get('parts'))
+        if not isinstance(parts, list) or not parts or len(parts) > 150:
+            raise KiCadError('arguments_unusable', {'detail': (
+                'parts: a list of up to 150 {refs, library, mpn, manufacturer, description, datasheet, lcsc, '
+                'note?}; library is a FireFli library name (ICs, Semiconductors, Connectors, Misc, ...)')})
+        board_root, board_meta = self._load(arguments['work_copy_id'])
+        if board_meta.get('library') or board_meta.get('taint'):
+            raise KiCadError('arguments_unusable', {'detail': 'work_copy_id is the board copy the parts are on'})
+        with self._locked(arguments['library_copy_id']):
+            lib_root, lib_meta = self._load(arguments['library_copy_id'])
+            if not lib_meta.get('library'):
+                raise KiCadError('arguments_unusable', {'detail': 'library_copy_id is a copy_library work copy'})
+            library = lib_root / 'project'
+            project = board_root / 'project'
+            board = project / board_meta['board']
+            try:
+                real_library = self._firefli_library()
+            except KiCadError:
+                real_library = None
+            taken, refused, ready_parts = [], [], []
+            for item in parts:
+                if not isinstance(item, dict):
+                    refused.append({'part': item, 'why': 'each part is an object'})
+                    continue
+                missing = [key for key in PART_DATA if key != 'lcsc' and not str(item.get(key) or '').strip()]
+                symbols_file = library / 'symbols' / ('FireFli_%s.kicad_sym' % item.get('library', ''))
+                try:
+                    refs = expand_refs(item.get('refs'))
+                except ValueError as error:
+                    refused.append({'part': item.get('mpn'), 'why': str(error)})
+                    continue
+                if missing or not refs:
+                    refused.append({'part': item.get('mpn'), 'why': 'needs %s' % ', '.join(missing or ['refs'])})
+                    continue
+                if not symbols_file.is_file():
+                    refused.append({'part': item['mpn'], 'why': 'no FireFli library named %s' % item['library']})
+                    continue
+                why = same_drawing(project, refs)
+                if why:
+                    refused.append({'part': item['mpn'], 'refs': refs, 'why': why})
+                    continue
+                name = part_name(item['mpn'])
+                data = {'Value': item['mpn'].strip(), 'Footprint': 'FireFli_%s:%s' % (item['library'], name),
+                        'Datasheet': str(item['datasheet']).strip(), 'Description': str(item['description']).strip(),
+                        'Manufacturer': str(item['manufacturer']).strip(), 'MPN': item['mpn'].strip(),
+                        'LCSC': str(item.get('lcsc') or '').strip()}
+                try:
+                    symbol = import_symbol(project, refs[0], name, data)
+                except ValueError as error:
+                    refused.append({'part': item['mpn'], 'refs': refs, 'why': str(error)})
+                    continue
+                ready_parts.append((item, refs, name, data, symbol, symbols_file))
+            # Every footprint saved from the board in one run of KiCad's Python, in a scratch folder
+            # beside a copy of the board: the confined script may write only where its board is.
+            scratch = lib_root / ('take-' + uuid.uuid4().hex)
+            scratch.mkdir()
+            try:
+                shutil.copy2(board, scratch / 'board.kicad_pcb')
+                jobs = [(refs[0], name) for _item, refs, name, _data, _symbol, _file in ready_parts]
+                script = lib_root / ('take-' + uuid.uuid4().hex + '.py')
+                script.write_text(
+                    'import sys, json, pcbnew\n'
+                    'from pathlib import Path\n'
+                    'board_path = Path(sys.argv[-1])\n'
+                    'board = pcbnew.LoadBoard(str(board_path))\n'
+                    'plugin = pcbnew.PCB_IO_MGR.FindPlugin(pcbnew.PCB_IO_MGR.KICAD_SEXP)\n'
+                    'library = str(board_path.parent / "taken.pretty")\n'
+                    'Path(library).mkdir(exist_ok=True)\n'
+                    'done = []\n'
+                    'for ref, name in %r:\n'
+                    '    part = board.FindFootprintByReference(ref)\n'
+                    '    if part is None:\n'
+                    '        continue\n'
+                    '    if part.IsFlipped():\n'
+                    '        part.Flip(part.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)\n'
+                    '    part.SetOrientation(pcbnew.EDA_ANGLE(0, pcbnew.DEGREES_T))\n'
+                    '    part.SetPosition(pcbnew.VECTOR2I(0, 0))\n'
+                    '    for pad in part.Pads():\n'
+                    '        pad.SetNetCode(0)\n'
+                    '    part.SetFPID(pcbnew.LIB_ID("", name))\n'
+                    '    part.SetValue(name)\n'
+                    '    plugin.FootprintSave(library, part)\n'
+                    '    done.append(name)\n'
+                    'print(json.dumps(done))\n' % (jobs,))
+                try:
+                    executed = (self.execute_python(str(self.settings.kicad_python), script, scratch / 'board.kicad_pcb')
+                                if jobs else None)
+                finally:
+                    script.unlink(missing_ok=True)
+                for item, refs, name, data, symbol, symbols_file in ready_parts:
+                    saved = scratch / 'taken.pretty' / (name + '.kicad_mod')
+                    if not saved.is_file():
+                        refused.append({'part': item['mpn'], 'refs': refs, 'why': 'the footprint could not be saved: %s'
+                                        % (getattr(executed, 'stderr', '') or '')[-300:]})
+                        continue
+                    pretty = library / 'footprints' / ('FireFli_%s.pretty' % item['library'])
+                    pretty.mkdir(parents=True, exist_ok=True)
+                    footprint_text = tidy_footprint(saved.read_text(encoding='utf-8'), name)
+                    (pretty / (name + '.kicad_mod')).write_text(footprint_text, encoding='utf-8')
+                    add_symbol(symbols_file, name, symbol)
+                    prefix = re.match(r'[A-Za-z]+', refs[0]).group(0)
+                    add_catalogue_row(library / 'catalogue' / ('FireFli_%s.csv' % item['library']),
+                                      {'Reference': prefix, **data, 'Note': str(item.get('note') or '').strip()})
+                    found = completeness(data, footprint_text, real_library or library,
+                                         (real_library / CACHE) if real_library else None)
+                    taken.append({'refs': refs, 'part': 'FireFli_%s:%s' % (item['library'], name),
+                                  'complete': found['complete'], 'missing': found['missing']})
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+            revision = self._revision(lib_root, lib_meta)
+        return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
+                'work_copy_revision': revision,
+                'next': 'save_library the library copy (no approval), then swap_part with swaps of the taken parts'}
+
     def approve_step(self, arguments):
         """Friedl approved the schematic (before the board changes) or the placement (before any
         routing) of her copy, as he saw it (D-082, D-085)."""
@@ -4526,6 +4861,14 @@ class KiCadProvider:
             revision = self._revision(root)
             if revision != arguments['work_copy_revision']:
                 raise KiCadError('work_copy_changed')
+            if step == 'schematic' and meta.get('import'):
+                # Library first for an import (D-085, P0026): its schematic is done only when every
+                # part is a FireFli library part; 99 of P0026's never got there.
+                summary = self._library_summary(root / 'project')
+                if summary['off_library_count']:
+                    raise KiCadError('library_first', {
+                        'detail': '%d parts are not on FireFli library parts yet' % summary['off_library_count'],
+                        'refs': summary['refs']})
             refusal = self._shown_refusal(root, meta, revision, 'schematic' if step == 'schematic' else 'board')
             if refusal:
                 raise KiCadError('arguments_unusable', {'detail': refusal})
