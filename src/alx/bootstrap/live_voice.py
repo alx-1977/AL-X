@@ -147,6 +147,7 @@ from alx.specialists.worker import MechanicalWorker
 from alx.specialists.board_agent import BoardJobAgent
 from alx.bootstrap.look import ALX_STORAGE
 from alx.tools.board_agent import (
+    APPROVAL_EXEMPT_WHEN as BOARD_AGENT_APPROVAL_EXEMPT_WHEN,
     BOARD_AGENT_CAPABILITIES, BOARD_AGENT_KICAD_ACTIONS, DEFINITION as BOARD_AGENT_DEFINITION,
     board_agent_call_refusal, build_board_agent_executors,
 )
@@ -1148,7 +1149,8 @@ async def run(repository_root: Path) -> None:
     )
     if board_agent_definitions:
         register((BOARD_AGENT_DEFINITION,), TraceSubsystem.WORKER)
-        policies[BOARD_AGENT_DEFINITION.capability_id] = AuthorityPolicy(frozenset({"self.read"}))
+        policies[BOARD_AGENT_DEFINITION.capability_id] = AuthorityPolicy(
+            frozenset({"self.read"}), approval_required=True, approval_exempt_when=BOARD_AGENT_APPROVAL_EXEMPT_WHEN)
         board_agent = BoardJobAgent(providers.board_agent, board_agent_dispatch, board_agent_definitions,
                                     storage_root / "board-jobs",
                                     presentation_model=providers.board_presentation,

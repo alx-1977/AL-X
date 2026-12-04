@@ -50,6 +50,10 @@ UNCHANGING_READS = ("read_reference", "fetch_datasheet")
 # A facts lookup is kept too until facts are next saved (28 Nov replay: six of 17 lookups asked
 # again for a part a few calls after the first answer).
 FACTS_SAVES = ("pins", "notes", "aliases", "description", "index", "fits")
+# What a stretch is measured by when it ends (P0026, 4 Dec 2026: 800 calls over three stretches
+# took the ERC from 16 to 15 errors and nothing noticed). Fewer is better for each.
+MEASURES = ("erc_errors", "drc_errors", "parts_off_library")
+STALL_STOPS = ("call_limit", "time_limit")
 
 
 def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
@@ -69,15 +73,38 @@ def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
 def _note(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> dict[str, Any]:
     """One notebook line: what was asked and the gist of what came back."""
     asked = {k: arguments[k] for k in ("action", "path", "page", "offset", "part_number", "manufacturer",
-                                       "query", "value", "package", "kind", "refs", "work_copy_id")
+                                       "query", "value", "package", "kind", "refs", "work_copy_id", "part")
              if arguments.get(k) not in (None, "", [], {})}
     found: dict[str, Any] = {}
-    for key in ("path", "pages", "page_count", "next_offset", "count", "document"):
+    for key in ("path", "pages", "page_count", "next_offset", "count", "document",
+                "mpn", "package", "lcsc", "manufacturer", "datasheet"):
         if isinstance(result.get(key), (str, int, float)):
             found[key] = result[key]
+    if isinstance(result.get("pins"), list):
+        # A facts lookup's pin count is kept; the facts themselves stay in the library (P0026: the
+        # same five ICs were looked up 9 to 13 times, each new stretch asking again).
+        found["pins"] = len(result["pins"])
     if isinstance(result.get("parts"), list):
         found["parts"] = [p.get("symbol") or p.get("ref") for p in result["parts"][:12] if isinstance(p, Mapping)]
     return {"asked": asked, "found": found}
+
+
+def _facts_part(key: str) -> str | None:
+    """The part a kept facts lookup was for; '' for a key that is not a facts lookup, None when unknown."""
+    try:
+        capability, arguments = json.loads(key)
+    except (ValueError, TypeError):
+        return None
+    if capability != "kicad" or not isinstance(arguments, dict) or arguments.get("action") != "part_facts":
+        return ""
+    part = arguments.get("part")
+    return part if isinstance(part, str) else None
+
+
+def _better(now: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
+    """Whether a measure moved the right way: any count lower than before."""
+    return any(isinstance(now.get(k), int) and isinstance(before.get(k), int) and now[k] < before[k]
+               for k in MEASURES)
 
 
 class BoardJobStopped(Exception):
@@ -362,7 +389,7 @@ class BoardJobAgent(MechanicalWorker):
 
     def _remember(self, journal: dict[str, Any], arguments: Mapping[str, Any], answer: str) -> None:
         """A successful read goes in the job's notebook (what was asked, the gist of the answer)."""
-        if arguments.get("action") not in UNCHANGING_READS + ("inspect_schematic", "inspect", "render"):
+        if arguments.get("action") not in UNCHANGING_READS + ("inspect_schematic", "inspect", "render", "part_facts"):
             return
         try:
             values = json.loads(answer).get("values") or {}
@@ -408,9 +435,11 @@ class BoardJobAgent(MechanicalWorker):
             logger.warning("board job %s: %s log not written", job_id, stream_name)
 
     def _complete(self, job_id: str, request: ModelRequest) -> ModelCompletion:
-        if self._presentation_scope is None:
-            return self._model.complete(request)
-        entry = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "pass": "presentation"}
+        # Every model call of every stretch is logged against its job (P0026: 1,711 calls and no
+        # record of what they used; only the presentation pass was logged).
+        entry: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if self._presentation_scope is not None:
+            entry["pass"] = "presentation"
         try:
             completion = self._model.complete(request)
         except Exception:
@@ -456,7 +485,57 @@ class BoardJobAgent(MechanicalWorker):
                             kind="board_agent", tools=worker_tools() if presenting else agent_tools(),
                             on_retry=self._renewal(job_id, journal))
 
+    def _measure(self, job_id: str, journal: dict[str, Any]) -> dict[str, Any] | None:
+        """The work copy's counts at the end of a stretch, from a check of the copy as it is:
+        mechanical, never from what the agent reported. None when there is no copy to check."""
+        copy = (journal.get("work_copy") or {}).get("work_copy_id")
+        if self._presentation_scope is not None or not isinstance(copy, str) or not copy:
+            return None
+        number = len(journal.get("measures", [])) + 1
+        try:
+            attempt = self._board_dispatch(CapabilityCall(f"{job_id}-measure-{number}", "kicad",
+                                                          {"action": "check", "work_copy_id": copy}))
+        except Exception:  # noqa: BLE001 - an unmeasured stretch is recorded as such
+            attempt = None
+        result = attempt.result if attempt is not None else None
+        values = _plain(result.values) if result is not None and result.state.value == "succeeded" else None
+        values = values.get("result", values) if isinstance(values, dict) else None
+        if not isinstance(values, dict):
+            measure: dict[str, Any] = {"measured": False}
+        else:
+            erc = (values.get("erc") or {}).get("totals") or {}
+            library = values.get("library") or {}
+            measure = {"measured": True, "work_copy_revision": values.get("work_copy_revision"),
+                       "erc_errors": erc.get("error"), "drc_errors": (values.get("totals") or {}).get("error"),
+                       "parts_off_library": library.get("off_library_count")}
+        journal.setdefault("measures", []).append(measure)
+        return measure
+
+    def stalled(self, job_id: str) -> dict[str, Any] | None:
+        """The last two measures when the latest stretch ran out of calls or time without any count
+        going down; None otherwise. A stretch that ended with a report is never stalled."""
+        try:
+            journal = self._journal(job_id)
+        except WorkerError:
+            return None
+        events, measures = journal.get("events", []), journal.get("measures", [])
+        last = events[-1] if events else {}
+        if last.get("stopped") not in STALL_STOPS or len(measures) < 2:
+            return None
+        before, now = measures[-2], measures[-1]
+        if not (before.get("measured") and now.get("measured")) or _better(now, before):
+            return None
+        return {"before": before, "now": now}
+
     def _finish(self, job_id: str, journal: dict[str, Any], calls: list, outcome: dict[str, Any]) -> dict[str, Any]:
+        measure = self._measure(job_id, journal)
+        if measure is not None:
+            measures = journal["measures"]
+            earlier = next((m for m in reversed(measures[:-1]) if m.get("measured")), None)
+            progress = {"now": measure}
+            if earlier is not None and measure.get("measured"):
+                progress.update(before=earlier, moved=_better(measure, earlier))
+            outcome = dict(outcome, progress=progress)
         self._save(job_id, journal)
         report = outcome.get("report") if isinstance(outcome.get("report"), Mapping) else {}
         errors = journal.get("errors_to_show") or {}
@@ -575,8 +654,9 @@ class BoardJobAgent(MechanicalWorker):
                     answer, summary, images = self._call(completion.tool_use, f"{job_id}-{len(calls) + 1}")
                     if summary.get("outcome") == "succeeded":
                         if asked.get("action") == "part_facts" and any(asked.get(k) for k in FACTS_SAVES):
-                            # Facts saved: an earlier lookup's answer is out of date.
-                            for old in [k for k in reads if '"part_facts"' in k]:
+                            # Facts saved: only that part's earlier lookup is out of date (P0026:
+                            # every save threw away every other part's facts, and they were asked again).
+                            for old in [k for k in reads if _facts_part(k) in (None, asked.get("part"))]:
                                 del reads[old]
                             self._save_reads(job_id, reads)
                         if key is not None:

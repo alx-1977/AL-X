@@ -68,7 +68,11 @@ DEFINITION = CapabilityDefinition(
     "with show_on_screen, that view as it is. Its "
     "calls go through the same gate as yours, with no approvals. calls lists every call it made. "
     "max_calls bounds each stretch (default %d, at most %d), as do 30 minutes. One job runs at a "
-    "time." % (DEFAULT_CALLS, MAX_CALLS),
+    "time. Every stretch ends with progress: the copy's ERC errors, DRC errors and parts not on the "
+    "FireFli library, checked by code, now and before (moved says whether any went down). When a "
+    "stretch ran out of calls or time and none went down, carrying on is refused (no_progress, with "
+    "the counts): tell him what is blocking it and ask him; continue_without_progress true carries on "
+    "only with his approval of that call." % (DEFAULT_CALLS, MAX_CALLS),
     StructuredSchema(ValueKind.OBJECT, {
         "brief": _STRING,
         "job_id": _STRING,
@@ -76,6 +80,7 @@ DEFINITION = CapabilityDefinition(
         "pass": _STRING,
         "max_calls": StructuredSchema(ValueKind.INTEGER),
         "stop": StructuredSchema(ValueKind.BOOLEAN),
+        "continue_without_progress": StructuredSchema(ValueKind.BOOLEAN),
     }, (), extra_properties=False),
     StructuredSchema(ValueKind.OBJECT, {
         "job_id": _STRING,
@@ -85,12 +90,17 @@ DEFINITION = CapabilityDefinition(
         "errors_to_show": StructuredSchema(ValueKind.OBJECT),
         "calls": StructuredSchema(ValueKind.ARRAY, items=StructuredSchema(ValueKind.OBJECT)),
         "stopped": StructuredSchema(ValueKind.BOOLEAN),
+        "progress": StructuredSchema(ValueKind.OBJECT),
     }, ("job_id", "status"), extra_properties=False),
     # It edits her work copies through the agent.
     SideEffect.EFFECTFUL,
     ("arguments_unusable", "worker_busy", "worker_failed", "job_unknown",
-     "schematic_not_ready", "presentation_already_started"),
+     "schematic_not_ready", "presentation_already_started", "no_progress"),
 )
+
+# Carrying on after a stretch that made no progress needs his approval of that exact call
+# (P0026, 4 Dec 2026); every other call of the tool is free.
+APPROVAL_EXEMPT_WHEN = ((("continue_without_progress", None),), (("continue_without_progress", False),))
 
 
 def build_board_agent_executors(
@@ -99,10 +109,12 @@ def build_board_agent_executors(
     def delegate(arguments: Mapping[str, Any]) -> CapabilityResult:
         call_id = call_id_source()
 
-        def failed(code: str, calls: Any = None) -> CapabilityResult:
+        def failed(code: str, calls: Any = None, progress: Any = None) -> CapabilityResult:
             failure: dict[str, Any] = {"code": code}
             if calls:
                 failure["calls"] = calls
+            if progress:
+                failure["progress"] = progress
             return CapabilityResult(call_id, DELEGATE_BOARD_JOB, CapabilityResultState.FAILED, failure=failure)
 
         brief, job_id, message = arguments.get("brief"), arguments.get("job_id"), arguments.get("message")
@@ -123,9 +135,14 @@ def build_board_agent_executors(
         starting = (pass_name is None and isinstance(brief, str) and bool(brief.strip())
                     and job_id is None and message is None)
         resuming = pass_name is None and existing and isinstance(message, str) and bool(message.strip())
+        carry_on = arguments.get("continue_without_progress", False)
         if (not (starting or resuming or presenting) or isinstance(max_calls, bool) or not isinstance(max_calls, int)
-                or not 0 < max_calls <= MAX_CALLS):
+                or not 0 < max_calls <= MAX_CALLS or not isinstance(carry_on, bool)):
             return failed("arguments_unusable")
+        if resuming and carry_on is not True:
+            stalled = agent.stalled(job_id)
+            if stalled is not None:
+                return failed("no_progress", progress=stalled)
         try:
             outcome = agent.work(job_id=job_id, brief=brief, message=message, max_calls=max_calls,
                                  presentation=presenting)
@@ -142,5 +159,5 @@ def build_board_agent_executors(
     return {DELEGATE_BOARD_JOB: delegate}
 
 
-__all__ = ["BOARD_AGENT_CAPABILITIES", "BOARD_AGENT_KICAD_ACTIONS", "DEFINITION", "DELEGATE_BOARD_JOB",
+__all__ = ["APPROVAL_EXEMPT_WHEN", "BOARD_AGENT_CAPABILITIES", "BOARD_AGENT_KICAD_ACTIONS", "DEFINITION", "DELEGATE_BOARD_JOB",
            "board_agent_call_refusal", "build_board_agent_executors"]
