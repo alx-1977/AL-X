@@ -257,7 +257,18 @@ MPN_FIELDS = ('MPN', 'MANUFACTURER PART NUMBER', 'Manufacturer Part Number', 'PA
 MAKER_FIELDS = ('Manufacturer', 'MANUFACTURER', 'MANUFACTURER NAME', 'Manufacturer Name')
 
 
-def import_data(fields: dict[str, str]) -> dict[str, str]:
+# Parts that have no part number of their own: their value names a rail or a hole, never a part
+# (P0026 rerun: test points TP 3V3, 5Viso, 3V3iso and 12V became four library parts).
+GENERIC_LETTERS = ('TP', 'MH', 'H', 'FID')
+# What a field holds when there is no part number (P0026: MPN "NA" became a library part NA).
+PLACEHOLDERS = ('na', 'n/a', 'none', 'tbd', 'tba', '-', '--', 'dnp', 'nf', 'not fitted', '?')
+
+
+def _net_key(name: str) -> str:
+    return re.sub(r'^[+/~]+', '', str(name).rsplit('/', 1)[-1]).casefold()
+
+
+def import_data(fields: dict[str, str], ref: str = '', nets: frozenset = frozenset()) -> dict[str, str]:
     """A part's number, maker, datasheet and description as the import carries them (4 Dec 2026,
     Friedl: take the client's parts as they are, then check them; AL/X looked each one up and
     took none of 99). A value that is one word of letters and digits is the part number when no
@@ -265,10 +276,13 @@ def import_data(fields: dict[str, str]) -> dict[str, str]:
     def first(names):
         return next((str(fields[name]).strip() for name in names if str(fields.get(name) or '').strip()), '')
     mpn = first(MPN_FIELDS).strip('\'"` ')
+    if mpn.casefold() in PLACEHOLDERS:
+        mpn = ''
     value = _value(fields).strip().strip('\'"` ')
     # One word of letters and digits (SMF3.3), or a long catalogue number (691322110002, 43650-0201).
-    if not mpn and (re.fullmatch(r'(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9.+/_#,-]{3,}', value)
-                    or re.fullmatch(r'\d[\d-]{6,}\d', value)):
+    generic = _letters(ref) in GENERIC_LETTERS or _net_key(value) in nets
+    if not mpn and not generic and (re.fullmatch(r'(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9.+/_#,-]{3,}', value)
+                                    or re.fullmatch(r'\d[\d-]{6,}\d', value)):
         mpn = value
     links = sorted((name for name in fields if re.fullmatch(r'COMPONENTLINK\d+URL', name)),
                    key=lambda name: (not re.search(r'(?i)data', fields.get(name.replace('URL', 'DESCRIPTION'), '')),
@@ -339,7 +353,33 @@ def common_package(*names: str) -> str | None:
     return None
 
 
-def intake_plan(project: Path, library: Path | None) -> list[dict[str, Any]]:
+def _described(entry: dict[str, Any], rows: dict[str, list[dict[str, str]]]) -> list[dict[str, str]]:
+    """Library parts of the same kind whose description shares the words that say what this one is
+    (blue, 0603, LED; 4 pins, header; test point), for a part the import gives no number for. Which
+    is right is AL/X's call (Law 2): offered, never chosen."""
+    words = {w for w in re.findall(r'[a-z]+|\d+', ('%s %s' % (entry['value'], entry['description'])).casefold())
+             if len(w) >= 3 or w.isdigit()}
+    if _letters(entry['refs'][0]) == 'TP':
+        words |= {'test', 'point'}
+    table = rows.get('FireFli_' + entry['library'], [])
+    scored = []
+    for row in table:
+        have = set(re.findall(r'[a-z]+|\d+', ('%s %s' % (row.get('Description', ''), row.get('Value', ''))).casefold()))
+        score = len(words & have)
+        if score >= 2:
+            scored.append((-score, row['MPN'], {'part': '%s:%s' % ('FireFli_' + entry['library'], part_name(row['MPN'])),
+                                                'mpn': row['MPN'], 'description': row.get('Description', ''),
+                                                'footprint': row.get('Footprint', '')}))
+    return [item for _score, _mpn, item in sorted(scored)[:3]]
+
+
+def board_nets(board_text: str) -> frozenset:
+    """The board's net names, as compared with a part's value (a test point valued 3V3)."""
+    return frozenset(_net_key(name) for name in re.findall(r'\(net \d+ "((?:[^"\\]|\\.)*)"\)', board_text)
+                     if name) | frozenset(_net_key(name) for name in re.findall(r'\(net "((?:[^"\\]|\\.)*)"\)', board_text))
+
+
+def intake_plan(project: Path, library: Path | None, nets: frozenset = frozenset()) -> list[dict[str, Any]]:
     """The import's parts that are not resistors or capacitors and not on the FireFli library, one
     entry per part: its references (same part number, drawing and footprint), what the import says it
     is, the library it belongs in, and the FireFli part that already is it (same part number) or
@@ -354,7 +394,7 @@ def intake_plan(project: Path, library: Path | None) -> list[dict[str, Any]]:
     for ref, part in sorted(placed_parts(project).items(), key=lambda item: ref_order(item[0])):
         if is_firefli(part['lib_id']) or part['lib_id'].startswith('power:') or _chip_passive(ref, part['fields']):
             continue
-        data = import_data(part['fields'])
+        data = import_data(part['fields'], ref, nets)
         key = (part['lib_id'], part['drawing'], part['fields'].get('Footprint', ''), data['mpn'] or _value(part['fields']))
         if key in groups:
             groups[key]['refs'].append(ref)
@@ -363,8 +403,11 @@ def intake_plan(project: Path, library: Path | None) -> list[dict[str, Any]]:
         groups[key] = {'refs': [ref], **data, 'value': _value(part['fields']),
                        'footprint': part['fields'].get('Footprint', ''), 'library': library_for(ref, rows),
                        'in_library': found,
-                       'similar': [] if found or not data['mpn'] else _similar(data['mpn'], rows, ''),
+                       'similar': [] if found else _similar(data['mpn'], rows, '') if data['mpn'] else None,
                        'missing': [name for name in ('mpn', 'manufacturer', 'datasheet') if not data[name]]}
+    for entry in groups.values():
+        if entry['similar'] is None:
+            entry['similar'] = _described(entry, rows)
     return list(groups.values())
 
 

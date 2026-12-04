@@ -725,9 +725,11 @@ TAKE_IMPORT_PARTS = CapabilityDefinition('take_import_parts',
     'Take an import\'s parts into a copy_library work copy (library_copy_id) as the import drew them, the '
     'way P0005 was converted: the symbol from the schematic, the footprint as placed on the board with its '
     '3D model, renamed after the part number, with only FireFli\'s fields. work_copy_id is the board copy. '
-    'all_parts true takes, in one call, every part of the intake plan (start_import or match_passives '
-    'parts_to_take) that names a part number, with the number, maker, datasheet and description the import '
-    'carries; a part the library already holds is used, never made again. parts adds or corrects entries: '
+    'all_parts true does the whole intake in one call: every part of the intake plan (start_import or '
+    'match_passives parts_to_take) that names a part number is taken with the number, maker, datasheet and '
+    'description the import carries (a part the library already holds is used, never made again), the '
+    'library copy is saved and the schematic swapped to them (finished says so); to_check lists the '
+    'footprints to compare with their datasheets. parts adds or corrects entries: '
     'up to 150 {refs, library?, mpn?, manufacturer?, description?, datasheet?, lcsc?, note?}, each field '
     'given overriding the import\'s; refs on one drawing only. A part the import names no number for is '
     'refused saying so: look it up and give mpn. Each taken part says whether it is complete (missing '
@@ -737,7 +739,7 @@ TAKE_IMPORT_PARTS = CapabilityDefinition('take_import_parts',
     obj({'work_copy_id': S, 'library_copy_id': S, 'all_parts': B, 'parts': array(MAP)},
         ('work_copy_id', 'library_copy_id')),
     obj({'taken': array(MAP), 'refused': array(MAP), 'library_copy_id': S, 'work_copy_revision': S,
-         'swaps': array(MAP), 'next': S},
+         'swaps': array(MAP), 'finished': MAP, 'to_check': array(S), 'left': array(MAP), 'next': S},
         ('taken', 'refused', 'library_copy_id')),
     SideEffect.NONE, FAILURES)
 

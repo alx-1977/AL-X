@@ -52,6 +52,10 @@ class ImportData(unittest.TestCase):
         self.assertEqual(import_data({"Value": "691322110002"})["mpn"], "691322110002")
         # A description is never taken for a part number: it is looked up.
         self.assertEqual(import_data({"Value": "BLUE LED 0603"})["mpn"], "")
+        # A test point valued by its rail, or a rail's name, is no part number (rerun: four TP parts).
+        self.assertEqual(import_data({"Value": "3V3iso"}, "TP5")["mpn"], "")
+        self.assertEqual(import_data({"Value": "12V"}, "X1", frozenset({"12v"}))["mpn"], "")
+        self.assertEqual(import_data({"Value": "x", "MPN": "NA"})["mpn"], "")
 
     def test_a_reference_letter_goes_where_the_library_keeps_that_letter(self):
         from alx.providers.kicad_import import library_for

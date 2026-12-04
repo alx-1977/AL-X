@@ -242,8 +242,21 @@ class P0026Replay(unittest.TestCase):
             root = Path(folder).resolve()
             shutil.copytree(P0026_IMPORT, root / "import")
             runtime = build_kicad_runtime(lambda: "call", {"ALX_KICAD_DESIGN_ROOTS": str(root)}, root / "storage")
+            # The library as last committed, never his working copy: parts AL/X saves while she
+            # works must not change what this test finds, and this test saves into it.
+            import subprocess
+            own = root / "FireFli-KiCad-Lib"
+            own.mkdir()
+            archive = subprocess.run(["git", "-C", str(runtime.provider._firefli_library()), "archive", "HEAD"],
+                                     capture_output=True, check=True).stdout
+            subprocess.run(["tar", "-x", "-C", str(own)], input=archive, check=True)
+            # JLC's catalogue copy is not in git: read where it is.
+            (own / "cache").symlink_to(runtime.provider._firefli_library() / "cache")
+            runtime.provider._firefli_library = lambda: own
 
             def call(action, **arguments):
+                if action == "copy_library" and "library_dir" not in arguments:
+                    arguments = dict(arguments, library_dir=str(own))
                 return kicad_call(runtime.executors, action, arguments)
             started = time.monotonic()
             first = call("start_import", project_dir=str(root / "import"))
@@ -256,7 +269,7 @@ class P0026Replay(unittest.TestCase):
             self.assertEqual(len(found["import"]["schematic_vs_board"]), 6)
             self.assertEqual(found["erc"]["totals"]["error"], 88)
             swaps = [{"refs": s["refs"], "part": s["part"]} for s in found["import"]["passives"]["swaps"]]
-            self.assertGreaterEqual(sum(len(s["refs"]) for s in swaps), 150)
+            self.assertGreaterEqual(sum(len(s["refs"]) for s in swaps), 140)  # on the committed library
             self.assertEqual(len(found["import"]["option_parts"]), 37)
             refused = call("approve_step", work_copy_id=work, work_copy_revision=found["work_copy_revision"],
                            step="schematic")
@@ -323,11 +336,18 @@ class P0026Replay(unittest.TestCase):
             fresh = _plain(call("copy_library").values)["work_copy_id"]
             everything = _plain(call("take_import_parts", work_copy_id=work, library_copy_id=fresh,
                                       all_parts=True).values)
+            self.assertNotIn("stopped", everything["finished"], everything["finished"])
+            self.assertGreaterEqual(len(everything["finished"]["swapped"]), 75)
+            # The STM32 is drawn in two units: left for her, unit by unit.
+            self.assertIn("U2", [ref for item in everything["left"] for ref in item["refs"]])
+            # Test points valued by their rail are not part numbers (rerun: four TP parts made).
+            self.assertFalse([item for item in everything["taken"] if item["part"].endswith((":3V3", ":12V"))])
             named = [entry for entry in plan if entry["mpn"] and not entry["in_library"]]
             # Every reference is taken, or refused saying why (Altium's copies of one symbol merge).
-            self.assertEqual(sum(len(item["refs"]) for item in everything["taken"] + everything["refused"]),
+            self.assertEqual(sum(len(item["refs"]) for item in everything["taken"] + everything["refused"]
+                                 + everything["left"]),
                              sum(len(entry["refs"]) for entry in named), everything["refused"])
-            self.assertGreaterEqual(len(everything["taken"]), 55, everything["refused"])
+            self.assertGreaterEqual(len(everything["taken"]), 45, everything["refused"])
             # One part number on two footprints is listed for comparing, never two library parts.
             for item in everything["refused"]:
                 self.assertRegex(item["why"], "footprints|symbols")

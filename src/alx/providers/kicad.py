@@ -1974,9 +1974,12 @@ class KiCadProvider:
                     if not self._sheet_has_symbol(project, name):
                         raise
             earlier = self._earlier_sheets(arguments['earlier']) if arguments.get('earlier') else {}
-            if symbols and not meta.get('library'):
+            if symbols and not meta.get('library') and not meta.get('import'):
                 # Library first (D-085): a part goes on his design only when it is complete in the
-                # library. One already in the design stays as it is.
+                # library. One already in the design stays as it is. An import's parts go on as the
+                # import carries them and are completed after (Friedl, 4 Dec 2026: take the client's
+                # parts as they are, then check; the rerun held 45 taken parts back to complete
+                # each one first); the change order lists what each still lacks.
                 from alx.providers.kicad_swap import placed_symbols
                 in_design = {entry[0] for entry in placed_symbols(project).values()}
                 gaps = self._incomplete_parts([name for name in symbols if name not in in_design], project)
@@ -4699,7 +4702,7 @@ class KiCadProvider:
         an import's: its checks list every ERC error, and the schematic step cannot be approved
         while a part is not on the FireFli library."""
         from alx.providers.kicad_hierarchy import HierarchyError, adopt_root
-        from alx.providers.kicad_import import intake_plan, option_parts, passive_matches
+        from alx.providers.kicad_import import board_nets, intake_plan, option_parts, passive_matches
         work_id, root, meta = self._new_board_copy(arguments['project_dir'], {'import': True})
         project = root / 'project'
         try:
@@ -4724,7 +4727,7 @@ class KiCadProvider:
             # truth for connections (procedure, rules for the whole job). Net names that differ
             # (Altium's against KiCad's) are not differences.
             'schematic_vs_board': list(differences or [])[:40],
-            'parts_to_take': intake_plan(project, library),
+            'parts_to_take': intake_plan(project, library, board_nets((project / meta['board']).read_text())),
             'passives': passives,
             'option_parts': option_parts(project, (project / meta['board']).read_text()),
             'next': INTAKE_NEXT,
@@ -4734,14 +4737,16 @@ class KiCadProvider:
     def match_passives(self, arguments):
         """A copy's resistors and capacitors not yet on FireFli parts, matched by value and size, and
         its 0 ohm links and jumpers with the nets they join. Reads only."""
-        from alx.providers.kicad_import import intake_plan, option_parts, passive_matches
+        from alx.providers.kicad_import import board_nets, intake_plan, option_parts, passive_matches
         root, meta = self._load(arguments['work_copy_id'])
         if meta.get('library'):
             raise KiCadError('arguments_unusable', {'detail': 'match_passives reads a board work copy'})
         project = root / 'project'
         library = self._firefli_library()
+        board_text = (project / meta['board']).read_text()
         return {'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root, meta),
-                'passives': passive_matches(project, library), 'parts_to_take': intake_plan(project, library),
+                'passives': passive_matches(project, library),
+                'parts_to_take': intake_plan(project, library, board_nets(board_text)),
                 'option_parts': option_parts(project, (project / meta['board']).read_text()), 'next': INTAKE_NEXT}
 
     def take_import_parts(self, arguments):
@@ -4750,14 +4755,16 @@ class KiCadProvider:
         after the part number, with the maker's data AL/X gives (procedure step 4.2, as P0005 was
         done; extract.py made a call). A part is one drawing: refs on different symbols or
         footprints are refused, never merged."""
-        from alx.providers.kicad_import import import_data, import_symbol, in_library, intake_plan, same_drawing
+        from alx.providers.kicad_import import (board_nets, import_data, import_symbol, in_library, intake_plan,
+                                                same_drawing)
         from alx.providers.kicad_library_parts import part_name
         from alx.providers.kicad_swap import expand_refs, placed_parts
         board_root, board_meta = self._load(arguments['work_copy_id'])
         if board_meta.get('library') or board_meta.get('taint'):
             raise KiCadError('arguments_unusable', {'detail': 'work_copy_id is the board copy the parts are on'})
         parts = plain(arguments.get('parts'))
-        used = []
+        used, left = [], []
+        nets = board_nets((board_root / 'project' / board_meta['board']).read_text())
         if arguments.get('all_parts'):
             # Every part the intake plan can take as the import carries it, in one call (Friedl, 4 Dec
             # 2026: take the client's parts as they are, then check them in bulk). A part the library
@@ -4766,12 +4773,24 @@ class KiCadProvider:
                 library_root = self._firefli_library()
             except KiCadError:
                 library_root = None
-            plan = intake_plan(board_root / 'project', library_root)
+            plan = intake_plan(board_root / 'project', library_root, nets)
             used = [{'refs': entry['refs'], 'part': entry['in_library'], 'already_in_library': True}
                     for entry in plan if entry['in_library']]
+            # A part drawn in several units is taken and swapped by her, unit by unit: one edit for
+            # every part would put one unit on the new symbol and leave the other (P0026: U2, an
+            # STM32 in two units on two symbols).
+            from alx.providers.kicad_swap import unit_counts
+            units = unit_counts(board_root / 'project')
+            left = [{'refs': entry['refs'], 'mpn': entry['mpn'], 'why': (
+                        'drawn in %d units: take it with parts [{refs, mpn}] and swap each unit with swap_part'
+                        % max(units.get(ref, 1) for ref in entry['refs']))}
+                    for entry in plan if entry['mpn'] and not entry['in_library']
+                    and any(units.get(ref, 1) > 1 for ref in entry['refs'])]
+            held = {ref for entry in left for ref in entry['refs']}
             parts = (parts if isinstance(parts, list) else []) + [
                 {'refs': entry['refs'], 'library': entry['library']}
-                for entry in plan if entry['mpn'] and not entry['in_library']]
+                for entry in plan if entry['mpn'] and not entry['in_library']
+                and not any(ref in held for ref in entry['refs'])]
         if not isinstance(parts, list) or not (parts or used) or len(parts) > 150:
             raise KiCadError('arguments_unusable', {'detail': (
                 'all_parts: true takes every part the import names a part number for; or parts: up to 150 '
@@ -4805,7 +4824,7 @@ class KiCadProvider:
                     continue
                 # What the import carries, then what AL/X gives over it.
                 fields = placed[refs[0]]['fields']
-                item = {**import_data(fields), 'footprint': fields.get('Footprint', ''),
+                item = {**import_data(fields, refs[0], nets), 'footprint': fields.get('Footprint', ''),
                         'package_text': ' '.join(str(v) for k, v in fields.items()
                                                  if re.search(r'(?i)package|case', k)),
                         **{key: value for key, value in item.items() if str(value or '').strip()}}
@@ -4921,9 +4940,32 @@ class KiCadProvider:
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
             revision = self._revision(lib_root, lib_meta)
+        swaps = [{'refs': entry['refs'], 'part': entry['part']} for entry in taken]
+        if arguments.get('all_parts') and swaps:
+            # Taken, saved and swapped in the one call (P0026 rerun, 4 Dec 2026: 56 parts taken, then
+            # held back from the board "pending qualification"; Friedl: take them as they are and
+            # check after). What did not go through says so; the take itself stays.
+            finished = {}
+            try:
+                saved = self.save_library({'work_copy_id': arguments['library_copy_id']})
+                finished['saved'] = len(saved.get('written', ()))
+                swapped = self._swap_many({'work_copy_id': arguments['work_copy_id'], 'swaps': swaps})
+                finished.update(swapped=swapped.get('swapped', []), side=swapped.get('side'),
+                                work_copy_revision=swapped.get('work_copy_revision'))
+            except KiCadError as error:
+                finished['stopped'] = {'code': str(error), **dict(error.recovery or {})}
+            return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
+                    'work_copy_revision': revision, 'swaps': swaps, 'finished': finished, 'left': left,
+                    'to_check': [entry['part'] for entry in taken if entry.get('check_footprint')],
+                    'next': ('saved to the library and swapped on the schematic. Check only to_check against '
+                             'their datasheets with check_layout (common packages are not checked) and tell him '
+                             'only those that differ. For each refused part, do what it says. For entries with '
+                             'no part number, judge the similar library parts and swap_part to the right one, '
+                             'or look the part up' if 'stopped' not in finished else
+                             'taken into the library copy; saving or swapping stopped: finished.stopped says why')}
         return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
                 'work_copy_revision': revision,
-                'swaps': [{'refs': entry['refs'], 'part': entry['part']} for entry in taken],
+                'swaps': swaps,
                 'next': ('save_library the library copy (no approval), then swap_part with these swaps. Then '
                          'check the taken footprints marked check_footprint against their datasheets with '
                          'check_layout (common packages are not checked), and tell him only those that differ (a client-report note, or a fix he chooses); give what each '

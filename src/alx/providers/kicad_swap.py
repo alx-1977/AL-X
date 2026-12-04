@@ -108,6 +108,15 @@ def placed_parts(folder: Path) -> dict[str, dict]:
     return found
 
 
+def unit_counts(folder: Path) -> dict[str, int]:
+    """How many placed symbols (units) each reference is drawn with: an MCU in two units is 2."""
+    counts: dict[str, int] = {}
+    for names, _lib_id, _own, _fields, _key in _placed(folder):
+        for ref in names:
+            counts[ref] = counts.get(ref, 0) + 1
+    return counts
+
+
 def off_library_parts(folder: Path) -> list[tuple[str, str]]:
     """(reference, library ID) of every placed part that is not a FireFli library part."""
     from alx.providers.kicad_library_parts import is_firefli
@@ -227,5 +236,5 @@ def board_fields(fields: dict[str, str]) -> dict[str, str]:
             if name not in NOT_ON_BOARD and not name.startswith(('ki_', 'Sim.'))}
 
 
-__all__ = ['board_fields', 'board_script_many', 'off_library_parts', 'placed_parts',
+__all__ = ['unit_counts', 'board_fields', 'board_script_many', 'off_library_parts', 'placed_parts',
            'schematic_script_many', 'expand_refs', 'library_fields', 'placed_symbols', 'schematic_refs', 'symbol_changes']
