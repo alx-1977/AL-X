@@ -376,7 +376,13 @@ class BoardJobAgent(MechanicalWorker):
             self._presentation_scope = replace(scope, work_copy_revision=receipt["work_copy_revision"])
             journal["work_copy"] = {"work_copy_id": scope.work_copy_id,
                                     "work_copy_revision": receipt["work_copy_revision"]}
-        elif scope is None and receipt.get("work_copy_id") and receipt.get("action") not in LIBRARY_ACTIONS:
+        elif scope is None and receipt.get("work_copy_id"):
+            # A library copy is never the job's copy, whatever action touches it next (PR #259 review:
+            # an edit of a library copy after copy_library made it the job's board).
+            libraries = journal.setdefault("library_copies", [])
+            if receipt.get("action") in LIBRARY_ACTIONS and receipt["work_copy_id"] not in libraries:
+                libraries.append(receipt["work_copy_id"])
+        if scope is None and receipt.get("work_copy_id") and receipt["work_copy_id"] not in journal.get("library_copies", ()):
             journal["work_copy"] = {"work_copy_id": receipt["work_copy_id"],
                                     "work_copy_revision": receipt.get("work_copy_revision", "")}
         journal["receipts"] = (journal.get("receipts", []) + [receipt])[-RECEIPTS_KEPT:]
@@ -547,7 +553,11 @@ class BoardJobAgent(MechanicalWorker):
             return None
         events, measures = journal.get("events", []), journal.get("measures", [])
         last = events[-1] if events else {}
-        if last.get("stopped") not in STALL_STOPS or len(measures) < 2:
+        # Out of calls, ended by the limit or by the only report it may still make (PR #259 review:
+        # reporting as told cleared the stop). A finished step is progress whatever the counts.
+        exhausted = last.get("stopped") in STALL_STOPS or (
+            last.get("calls_exhausted") and (last.get("report") or {}).get("status") not in ("step_ready", "done"))
+        if not exhausted or len(measures) < 2:
             return None
         before, now = measures[-2], measures[-1]
         if not (before.get("measured") and now.get("measured")) or _better(now, before):
@@ -635,9 +645,10 @@ class BoardJobAgent(MechanicalWorker):
                     report = _plain(completion.tool_use.get("input"))
                     if not isinstance(report, dict) or report.get("status") not in STATUSES:
                         raise WorkerError("report_malformed", returned)
-                    # The stretch ends here: the next starts fresh from the journal.
+                    # The stretch ends here: the next starts fresh from the journal. A report made after
+                    # the calls ran out says so, for the progress check (PR #259 review).
                     self._abandon()
-                    journal["events"].append({"report": report})
+                    journal["events"].append({"report": report, **({"calls_exhausted": True} if grace else {})})
                     return self._finish(job_id, journal, calls, {"status": report["status"], "report": report})
                 if len(calls) >= max_calls:
                     # Out of calls, the stretch may still report, and nothing else: every other call is

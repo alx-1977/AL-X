@@ -435,6 +435,44 @@ class BoardAgentTests(unittest.TestCase):
         self.assertEqual((stopped["status"], stopped["stop_reason"]), ("stopped", "call_limit"))
         self.assertEqual(len(model.requests), 6)
 
+    def test_an_edit_of_the_library_copy_never_becomes_the_jobs_board(self) -> None:
+        """PR #259 review: after copy_library, an edit of that library copy took over as the job's board."""
+        def dispatch(item):
+            self.dispatched.append(item)
+            action = item.arguments.get("action")
+            copy = "l" * 32 if action == "copy_library" or item.arguments.get("work_copy_id") == "l" * 32 else "w" * 32
+            return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
+                item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED,
+                {"action": action, "result": {"work_copy_id": copy, "work_copy_revision": "r"}}))
+        model = SessionModel([call({"action": "edit"}), call({"action": "copy_library"}),
+                              call({"action": "edit", "work_copy_id": "l" * 32}), report("question", "schematic")])
+        done = BoardJobAgent(model, dispatch, (KICAD,), Path(self.folder.name)).work(
+            job_id=None, brief="Add a part.", message=None, max_calls=10)
+        journal = json.loads((Path(self.folder.name) / (done["job_id"] + ".json")).read_text())
+        self.assertEqual(journal["work_copy"]["work_copy_id"], "w" * 32)
+        self.assertEqual(journal["library_copies"], ["l" * 32])
+
+    def test_a_report_after_the_calls_ran_out_still_counts_as_no_progress(self) -> None:
+        """PR #259 review: reporting as the out-of-calls refusal asks cleared the no-progress stop."""
+        def dispatch(item):
+            self.dispatched.append(item)
+            values = ({"action": "check", "result": {"work_copy_id": "w" * 32, "work_copy_revision": "r",
+                                                     "totals": {"error": 1}, "erc": {"totals": {"error": 9}},
+                                                     "library": {"off_library_count": 5}}}
+                      if item.arguments.get("action") == "check" else
+                      {"action": "edit", "result": {"work_copy_id": "w" * 32, "work_copy_revision": "r"}})
+            return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
+                item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED, values))
+        stretch = [call({"action": "edit"}), call({"action": "edit"}), call({"action": "edit"}),
+                   report("blocked", "schematic")]
+        agent = BoardJobAgent(SessionModel(stretch * 2), dispatch, (KICAD,), Path(self.folder.name))
+        job = agent.work(job_id=None, brief="Clean up.", message=None, max_calls=2)["job_id"]
+        second = agent.work(job_id=job, brief=None, message="carry on", max_calls=2)
+        self.assertEqual(second["status"], "blocked")
+        self.assertIsNotNone(agent.stalled(job))
+        executor = build_board_agent_executors(agent, lambda: "c")["delegate_board_job"]
+        self.assertEqual(executor({"job_id": job, "message": "carry on"}).failure["code"], "no_progress")
+
     def test_a_ratings_save_clears_that_parts_lookup(self) -> None:
         """PR #259 review: a save of only category and specs left the old lookup cached."""
         def dispatch(item):
