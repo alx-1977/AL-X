@@ -346,7 +346,7 @@ class RealAddPassive(unittest.TestCase):
             connection = sqlite3.connect(library / "cache/jlc-parts.sqlite3")
             connection.execute("CREATE TABLE parts (lcsc TEXT PRIMARY KEY, mpn TEXT, manufacturer TEXT, "
                                "library TEXT, package TEXT, stock INTEGER)")
-            connection.execute("INSERT INTO parts VALUES ('C7307273', 'MSASH31LSB7104KTNA01', 'Taiyo Yuden', "
+            connection.execute("INSERT INTO parts VALUES ('C9999999', 'TEST316B7104KT', 'Taiyo Yuden', "
                                "'expand', '1206', 5000)")
             connection.commit()
             connection.close()
@@ -356,27 +356,28 @@ class RealAddPassive(unittest.TestCase):
 
             def call(action, **arguments):
                 return kicad_call(runtime.executors, action, arguments)
+            part = dict(MSASH31, mpn="TEST316B7104KT", lcsc="C9999999")
             copied = call("copy_library", library_dir=str(library))
             self.assertEqual(copied.state, CapabilityResultState.SUCCEEDED, copied.failure)
             work = copied.values["work_copy_id"]
-            short = call("add_passive", work_copy_id=work, kind="capacitor", mpn=MSASH31["mpn"])
+            short = call("add_passive", work_copy_id=work, kind="capacitor", mpn=part["mpn"])
             self.assertEqual(short.failure["code"], "arguments_unusable")
             self.assertIn("capacitance", str(short.failure))
-            added = call("add_passive", work_copy_id=work, kind="capacitor", **MSASH31)
+            added = call("add_passive", work_copy_id=work, kind="capacitor", **part)
             self.assertEqual(added.state, CapabilityResultState.SUCCEEDED, added.failure)
-            self.assertEqual(added.values["symbol"], "FireFli_Capacitors:MSASH31LSB7104KTNA01")
+            self.assertEqual(added.values["symbol"], "FireFli_Capacitors:TEST316B7104KT")
             self.assertEqual(added.values["footprint"], "FireFli_Capacitors:C_1206_3216Metric")
             self.assertEqual((added.values["jlc_library"], added.values["stock"]), ("Extended", 5000))
             copy = runtime.provider._load(work)[0] / "project"
-            self.assertIn('(symbol "MSASH31LSB7104KTNA01"', (copy / "symbols/FireFli_Capacitors.kicad_sym").read_text())
-            self.assertIn("MSASH31LSB7104KTNA01,C7307273,Extended,", (copy / "generator/lcsc.csv").read_text())
-            self.assertIn("C7307273", (copy / "catalogue/FireFli_Capacitors.csv").read_text())
+            self.assertIn('(symbol "TEST316B7104KT"', (copy / "symbols/FireFli_Capacitors.kicad_sym").read_text())
+            self.assertIn("TEST316B7104KT,C9999999,Extended,", (copy / "generator/lcsc.csv").read_text())
+            self.assertIn("C9999999", (copy / "catalogue/FireFli_Capacitors.csv").read_text())
             # The original library is untouched until write_back.
-            self.assertNotIn("MSASH31LSB7104KTNA01", (library / "generator/capacitors.py").read_text())
-            again = call("add_passive", work_copy_id=work, kind="capacitor", **MSASH31)
+            self.assertNotIn("TEST316B7104KT", (library / "generator/capacitors.py").read_text())
+            again = call("add_passive", work_copy_id=work, kind="capacitor", **part)
             self.assertEqual(again.failure["code"], "arguments_unusable", again.failure)
             wrong = call("add_passive", work_copy_id=work, kind="capacitor", **dict(
-                MSASH31, mpn="MSASH31LSB7104KTNA01X", lcsc="C1"))
+                part, mpn="TEST316B7104KTX", lcsc="C1"))
             self.assertEqual(wrong.failure["code"], "arguments_unusable")
             self.assertIn("jlc_library", str(wrong.failure))
             resistor = {"mpn": "AC1206FR-0710KL", "manufacturer": "YAGEO", "size": "1206", "value": "10k",
@@ -390,10 +391,28 @@ class RealAddPassive(unittest.TestCase):
             self.assertEqual(made.values["footprint"], "FireFli_Resistors:R_1206_3216Metric")
             self.assertIn('(symbol "AC1206FR-0710KL"', (copy / "symbols/FireFli_Resistors.kicad_sym").read_text())
             self.assertIn("AC1206FR-0710KL,C17999,Basic,", (copy / "generator/lcsc.csv").read_text())
-            big = call("add_passive", work_copy_id=work, kind="resistor", **dict(resistor, mpn="RC2010FK-070RL",
-                                                                                  size="2010", lcsc="C723376"))
-            self.assertEqual(big.failure["code"], "arguments_unusable")
-            self.assertIn("take_import_parts", str(big.failure))
+            # A size the library lacks (R81's 2010, 4 Dec): asked for the maker's land pattern, then made.
+            zero = dict(resistor, mpn="TEST2010-0R", size="2010", value="0", resistance="0Ω",
+                        tolerance="jumper", power="3/4 W", voltage="200 V", lcsc="C9999998",
+                        datasheet="https://www.lcsc.com/datasheet/C723376.pdf")
+            asked = call("add_passive", work_copy_id=work, kind="resistor", **zero)
+            self.assertEqual(asked.failure["code"], "arguments_unusable")
+            self.assertIn("land", str(asked.failure))
+            wrong_land = call("add_passive", work_copy_id=work, kind="resistor", **zero,
+                              land={"A": 6.0, "B": 3.0, "C": 1.2, "D": 2.7},
+                              body={"length": 5.0, "width": 2.5, "height": 0.55}, land_source="test")
+            self.assertIn("does not add up", str(wrong_land.failure))
+            made_size = call("add_passive", work_copy_id=work, kind="resistor", **zero,
+                             land={"A": 6.0, "B": 3.6, "C": 1.2, "D": 2.7},
+                             body={"length": 5.0, "width": 2.5, "height": 0.55},
+                             land_source="YAGEO RC datasheet, recommended land pattern")
+            self.assertEqual(made_size.state, CapabilityResultState.SUCCEEDED, made_size.failure)
+            self.assertTrue(made_size.values["new_footprint"])
+            self.assertEqual(made_size.values["footprint"], "FireFli_Resistors:R_2010_5025Metric")
+            pad = (copy / "footprints/FireFli_Resistors.pretty/R_2010_5025Metric.kicad_mod").read_text()
+            self.assertIn("(size 1.2 2.7)", pad)
+            self.assertIn('(symbol "TEST2010-0R"', (copy / "symbols/FireFli_Resistors.kicad_sym").read_text())
+            self.assertTrue((copy / "3dmodels/FireFli_Resistors.3dshapes/R_2010_5025Metric.step").is_file())
 
 
 class CandidateSizes(unittest.TestCase):

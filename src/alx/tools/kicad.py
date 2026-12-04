@@ -623,13 +623,17 @@ ADD_PASSIVE = CapabilityDefinition('add_passive',
     'kind (capacitor or resistor), mpn, manufacturer, size (e.g. 1206), value as the schematic shows it '
     '(100n, 4k7), tolerance (e.g. ±10%), voltage (rated), datasheet (URL), lcsc and jlc_library; a '
     'capacitor adds capacitance (e.g. 100nF) and dielectric (X7R, C0G...), optionally thickness; a '
-    'resistor adds resistance (e.g. 4.7kΩ) and power (e.g. 1/4 W), optionally tcr and series. His ranges '
+    'resistor adds resistance (e.g. 4.7kΩ) and power (e.g. 1/4 W), optionally tcr and series. A size the '
+    'library has no footprint for is made with the part: add land {A, B, C, D} (overall length, gap, pad '
+    'length, pad width, mm) from the maker\'s recommended land pattern, body {length, width, height} (mm) '
+    'and land_source (datasheet and table). His ranges '
     '(find_part\'s jlc_candidates) come first; a part outside them is one he named or chose. Then '
     'save_library the copy (no approval), and swap_part.',
     obj({'work_copy_id': S, 'kind': S, 'mpn': S, 'manufacturer': S, 'size': S, 'value': S, 'capacitance': S,
          'resistance': S, 'tolerance': S, 'voltage': S, 'dielectric': S, 'power': S, 'thickness': S, 'tcr': S,
-         'series': S, 'datasheet': S, 'lcsc': S, 'jlc_library': S}, ('work_copy_id', 'kind', 'mpn')),
-    obj({'symbol': S, 'footprint': S, 'part': MAP, 'lcsc': S, 'jlc_library': S, 'stock': I,
+         'series': S, 'datasheet': S, 'lcsc': S, 'jlc_library': S, 'land': MAP, 'body': MAP, 'land_source': S},
+        ('work_copy_id', 'kind', 'mpn')),
+    obj({'symbol': S, 'footprint': S, 'part': MAP, 'lcsc': S, 'jlc_library': S, 'stock': I, 'new_footprint': B,
          'work_copy_id': S, 'work_copy_revision': S, 'next': S}),
     SideEffect.NONE, FAILURES)
 

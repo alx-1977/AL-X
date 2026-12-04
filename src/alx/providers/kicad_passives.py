@@ -19,6 +19,7 @@ the job with no way to add a part Friedl had looked up himself.
 from __future__ import annotations
 
 import csv
+import math
 import io
 import re
 import sqlite3
@@ -198,6 +199,37 @@ def with_entry(source: str, mpn: str, entry: str, kind: str) -> str:
     return source.replace(anchor, entry + anchor, 1)
 
 
+def with_size(source: str, kind: str, size: str, land: dict, body: dict, land_source: str) -> str:
+    """The generator's source with a chip size it lacks: its footprint, from the maker's
+    recommended land pattern as looked up in the datasheet (A overall, B gap, C pad length,
+    D pad width, mm) and the body, beside the sizes already there, and its metric name. The
+    courtyard is the larger of land and body plus 0.2 mm each side, as the existing sizes are."""
+    metric = CHIP_METRIC[size]
+    a, b, c, d = (float(land[key]) for key in ('A', 'B', 'C', 'D'))
+    length, width, height = (float(body[key]) for key in ('length', 'width', 'height'))
+    if not (a > b > 0 and c > 0 and d > 0 and abs(b + 2 * c - a) <= 0.05 and min(length, width, height) > 0):
+        raise ValueError('the land pattern does not add up: A (%s) must be B (%s) plus twice C (%s), all in mm'
+                         % (a, b, c))
+    letter, word = ('C', 'Capacitor') if kind == 'capacitor' else ('R', 'Resistor')
+    courtyard = (math.ceil((max(a, length) / 2 + 0.2) * 20) / 20, math.ceil((max(d, width) / 2 + 0.2) * 20) / 20)
+    entry = ('    "%s": Chip(\n        "%s_%s_%sMetric",\n        %r,\n        "%s %s %s", (%s, %s, %s), '
+             '(%s, %s, %s, %s), (%s, %s),\n        f"{MODEL_ROOT}/%s_%s_%sMetric.step"),\n') % (
+        size, letter, size, metric,
+        '%s SMD %s (%s Metric), land pattern from %s (A %s B %s C %s D %s mm), body %sx%sx%s mm' % (
+            word, size, metric, land_source, a, b, c, d, length, width, height),
+        word.lower(), size, metric, length, width, height, a, b, c, d, courtyard[0], courtyard[1],
+        letter, size, metric)
+    found = re.search(r'\nFOOTPRINTS = \{\n.*?\n\}\n', source, re.S)
+    table = re.search(r'\nMETRIC = \{[^}\n]*\}\n', source)
+    if found is None or table is None:
+        raise ValueError('the library generator has changed shape: no FOOTPRINTS or METRIC table')
+    if re.search(r'\n    "%s": Chip\(' % size, found.group(0)):
+        raise ValueError('the generator already has a %s footprint' % size)
+    source = source[:found.end() - 2] + entry + source[found.end() - 2:]
+    table = re.search(r'\nMETRIC = \{[^}\n]*\}\n', source)
+    return source[:table.end() - 2] + ', "%s": "%s"' % (size, metric) + source[table.end() - 2:]
+
+
 def with_lcsc_row(table: str, mpn: str, lcsc: str, library: str) -> str:
     """generator/lcsc.csv with the part's LCSC number and JLC library type."""
     listed = [row for row in csv.DictReader(io.StringIO(table)) if row.get('MPN') == mpn]
@@ -211,4 +243,4 @@ def with_lcsc_row(table: str, mpn: str, lcsc: str, library: str) -> str:
 
 
 __all__ = ['CAPACITOR_FIELDS', 'DIELECTRICS', 'RESISTOR_FIELDS', 'capacitor_entry', 'catalogue_date', 'decode',
-           'jlc_candidates', 'jlc_listing', 'resistor_entry', 'with_entry', 'with_lcsc_row']
+           'jlc_candidates', 'jlc_listing', 'resistor_entry', 'with_entry', 'with_lcsc_row', 'with_size']

@@ -1106,13 +1106,13 @@ class KiCadProvider:
         from alx.providers.kicad_library_parts import jlc_label, part_name
         from alx.providers.kicad_passives import (CACHE, CAPACITOR_FIELDS, CHIP_METRIC, RESISTOR_FIELDS,
                                                   capacitor_entry, jlc_listing, resistor_entry, with_entry,
-                                                  with_lcsc_row)
+                                                  with_lcsc_row, with_size)
         kind = str(arguments.get('kind') or 'capacitor').strip().casefold()
         if kind not in ('capacitor', 'resistor'):
             raise KiCadError('arguments_unusable', {'detail': 'kind: capacitor or resistor'})
         needed = CAPACITOR_FIELDS if kind == 'capacitor' else RESISTOR_FIELDS
         part = {key: str(value).strip() for key, value in plain(arguments).items()
-                if key not in ('work_copy_id', 'kind') and value is not None}
+                if key not in ('work_copy_id', 'kind', 'land', 'body', 'land_source') and value is not None}
         missing = [key for key in needed if not part.get(key)]
         if missing:
             raise KiCadError('arguments_unusable', {'detail': 'look these up on the part\'s JLC listing '
@@ -1136,13 +1136,22 @@ class KiCadProvider:
                          (project / 'symbols' / (library + '.kicad_sym')).read_text(encoding='utf-8')):
                 raise KiCadError('arguments_unusable', {'detail': '%s is already in the library as %s:%s: '
                                                         'use it' % (mpn, library, part_name(mpn))})
-            # The size's footprint and symbol already exist; the new part is drawn on them.
+            # The size's footprint and symbol already exist and the new part is drawn on them; a size
+            # the library lacks is made beside the others from the maker's land pattern (4 Dec 2026:
+            # R81's 2010 stopped the job; Friedl: she makes IC footprints from datasheets, so this too).
             footprint = '%s_%s_%sMetric' % (kind[0].upper(), size, CHIP_METRIC.get(size, ''))
-            if not (project / 'footprints' / (library + '.pretty') / (footprint + '.kicad_mod')).is_file():
-                have = sorted(path.stem for path in (project / 'footprints' / (library + '.pretty')).glob('*.kicad_mod'))
+            pretty = project / 'footprints' / (library + '.pretty')
+            new_size = not (pretty / (footprint + '.kicad_mod')).is_file()
+            if new_size and size not in CHIP_METRIC:
+                raise KiCadError('arguments_unusable', {'detail': 'size: an EIA chip size (%s)'
+                                                        % ', '.join(CHIP_METRIC)})
+            if new_size and not (isinstance(arguments.get('land'), Mapping) and isinstance(arguments.get('body'), Mapping)
+                                 and str(arguments.get('land_source') or '').strip()):
                 raise KiCadError('arguments_unusable', {
-                    'detail': 'the library has no %s %s footprint (it has %s): take this part from the '
-                              'import with take_import_parts, or ask Friedl for the size' % (size, kind, ', '.join(have))})
+                    'detail': 'the library has no %s %s footprint yet: it is made with this part. Give land '
+                              '{A, B, C, D} (overall length, gap, pad length, pad width, mm) from the maker\'s '
+                              'recommended land pattern in its datasheet, body {length, width, height} (mm), and '
+                              'land_source (the datasheet and the table or page)' % (size, kind)})
             # The catalogue confirms the LCSC number when it lists the part; a part newer than the
             # local catalogue copy goes in on its live listing.
             import sqlite3
@@ -1159,12 +1168,20 @@ class KiCadProvider:
                                                         'from the part\'s JLC listing'})
             entry = capacitor_entry(part) if kind == 'capacitor' else resistor_entry(part)
             try:
-                source = with_entry(generator.read_text(encoding='utf-8'), mpn, entry, kind)
+                source = generator.read_text(encoding='utf-8')
+                if new_size:
+                    source = with_size(source, kind, size, plain(arguments['land']), plain(arguments['body']),
+                                       str(arguments['land_source']).strip())
+                source = with_entry(source, mpn, entry, kind)
                 rows = with_lcsc_row(table.read_text(encoding='utf-8'), mpn, part['lcsc'], label)
-            except ValueError as error:
+            except (ValueError, KeyError, TypeError) as error:
                 raise KiCadError('arguments_unusable', {'detail': str(error)}) from error
             if self.execute_python is None:
                 raise KiCadError('engine_unavailable')
+            # KiCad's own model of the size until a maker STEP replaces it (library clean-up, 4 Dec).
+            stock_model = self.kicad_shared / '3dmodels' / ('%s.3dshapes' % (
+                'Capacitor_SMD' if kind == 'capacitor' else 'Resistor_SMD')) / (footprint + '.step')
+            model = project / '3dmodels' / (library + '.3dshapes') / (footprint + '.step')
             script = root / ('generate-' + uuid.uuid4().hex + '.py')
             script.write_text('import runpy, sys\nsys.path.insert(0, %r)\nrunpy.run_path(%r, run_name="__main__")\n'
                               % (str(generator.parent), str(generator)))
@@ -1172,6 +1189,9 @@ class KiCadProvider:
                 with self._change(root, meta):
                     generator.write_text(source, encoding='utf-8')
                     table.write_text(rows, encoding='utf-8')
+                    if new_size and not model.is_file() and stock_model.is_file():
+                        model.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(stock_model, model)
                     executed = self.execute_python(str(self.settings.kicad_python), script, project / '.library')
                     if executed.returncode:
                         raise KiCadError('script_failed', {'detail': 'the library generator stopped',
@@ -1183,9 +1203,11 @@ class KiCadProvider:
                 script.unlink(missing_ok=True)
             return {'symbol': '%s:%s' % (library, part_name(mpn)), 'footprint': '%s:%s' % (library, footprint),
                     'part': part, 'lcsc': part['lcsc'], 'jlc_library': label,
-                    'stock': int(listing['stock']) if listing else 0,
+                    'stock': int(listing['stock']) if listing else 0, 'new_footprint': new_size,
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
-                    'next': 'save_library this copy (no approval), then swap_part on the board copy'}
+                    'next': ('measure the new footprint against the datasheet land pattern with check_kicad_layout, '
+                             'then ' if new_size else '') + 'save_library this copy (no approval), then swap_part '
+                            'on the board copy'}
 
     def part_facts(self, arguments):
         """A part's kept facts, read once from its datasheet; with pins, notes, an index or aliases
