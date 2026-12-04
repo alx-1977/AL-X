@@ -73,6 +73,9 @@ def _placed(folder: Path):
             # Not fitted (DNP) is the symbol's own flag, kept beside its fields.
             dnp = any(len(n.children) > 1 and str(n.children[1]) == 'yes' for n in symbol.named('dnp'))
             fields['dnp'] = 'yes' if dnp else 'no'
+            # The cached drawing it is drawn from: lib_name before lib_id, as KiCad reads it.
+            lib_name = [str(n.children[1]) for n in symbol.named('lib_name') if len(n.children) > 1][:1]
+            fields['drawing'] = lib_name[0] if lib_name else lib_id[0] if lib_id else ''
             own = fields.get('Reference')
             if not lib_id or not own:
                 continue
@@ -99,8 +102,8 @@ def placed_parts(folder: Path) -> dict[str, dict]:
     found: dict[str, dict] = {}
     for names, lib_id, _own, fields, key in _placed(folder):
         for ref in names:
-            found.setdefault(ref, {'ref': ref, 'lib_id': lib_id, 'fields': fields,
-                                   'dnp': fields.get('dnp') == 'yes', 'sheet': key[0]})
+            found.setdefault(ref, {'ref': ref, 'lib_id': lib_id, 'drawing': fields.get('drawing') or lib_id,
+                                   'fields': fields, 'dnp': fields.get('dnp') == 'yes', 'sheet': key[0]})
     return found
 
 
@@ -130,7 +133,10 @@ def symbol_changes(before: Path, after: Path) -> tuple[list[dict], int]:
             out.append({'ref': either['ref'], 'unit': either['unit'], 'change': 'added' if was is None else 'removed',
                         'lib_id': either['lib_id']})
             continue
-        names = [name for name in dict.fromkeys([*was, *now]) if name != 'unit' and was.get(name) != now.get(name)]
+        # The drawing is news only when a lib_name drawing is involved; otherwise it is the lib_id again.
+        plain_drawing = was.get('drawing') == was.get('lib_id') and now.get('drawing') == now.get('lib_id')
+        names = [name for name in dict.fromkeys([*was, *now]) if name != 'unit' and was.get(name) != now.get(name)
+                 and not (name == 'drawing' and plain_drawing)]
         if names:
             out.append({'ref': now['ref'], 'unit': now['unit'], 'change': 'changed',
                         'was': {n: was.get(n) for n in names}, 'now': {n: now.get(n) for n in names}})

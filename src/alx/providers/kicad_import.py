@@ -357,10 +357,12 @@ def same_drawing(project: Path, refs: list[str]) -> str | None:
     missing = [ref for ref in refs if ref not in parts]
     if missing:
         return 'not on the schematic: %s' % ', '.join(missing)
-    drawings = {(parts[ref]['lib_id'], parts[ref]['fields'].get('Footprint', '')) for ref in refs}
+    # The drawing each is actually drawn from (lib_name first) and its footprint (PR #259 second review:
+    # Altium symbols of one lib_id can use different lib_name drawings).
+    drawings = {(parts[ref]['lib_id'], parts[ref]['drawing'], parts[ref]['fields'].get('Footprint', '')) for ref in refs}
     if len(drawings) > 1:
         return ('these are drawn on %d different symbols or footprints; take them as separate parts: %s'
-                % (len(drawings), '; '.join('%s %s' % pair for pair in sorted(drawings))))
+                % (len(drawings), '; '.join('%s (%s) %s' % trio for trio in sorted(drawings))))
     return None
 
 

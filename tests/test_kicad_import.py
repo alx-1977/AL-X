@@ -179,6 +179,21 @@ class Passives(unittest.TestCase):
             self.assertEqual(found["counted"], 8)
 
 
+class SameDrawing(unittest.TestCase):
+    def test_one_lib_id_with_two_lib_name_drawings_is_two_parts(self):
+        """PR #259 second review: Altium symbols of one lib_id can use different lib_name drawings."""
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            one = _symbol("C1", "100n", "lib:MY_0603", "Mylib:Cap ceramic")
+            two = _symbol("C2", "100n", "lib:MY_0603", "Mylib:Cap ceramic")
+            (folder / "a.kicad_sch").write_text(_sheet(
+                one.replace("\t\t(lib_id", "\t\t(lib_name \"Cap ceramic_1\")\n\t\t(lib_id", 1)
+                + two.replace("\t\t(lib_id", "\t\t(lib_name \"Cap ceramic_2\")\n\t\t(lib_id", 1)))
+            self.assertIn("different symbols", ki.same_drawing(folder, ["C1", "C2"]))
+            (folder / "a.kicad_sch").write_text(_sheet(one + two))
+            self.assertIsNone(ki.same_drawing(folder, ["C1", "C2"]))
+
+
 class Helpers(unittest.TestCase):
     def setUp(self):
         self.ns = {}
