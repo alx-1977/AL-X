@@ -54,6 +54,10 @@ FACTS_SAVES = ("pins", "notes", "aliases", "description", "index", "fits")
 # took the ERC from 16 to 15 errors and nothing noticed). Fewer is better for each.
 MEASURES = ("erc_errors", "drc_errors", "parts_off_library")
 STALL_STOPS = ("call_limit", "time_limit")
+# Actions whose work copy is a copy of the FireFli library, never the job's board copy (P0026
+# rerun: after copy_library the journal named the library copy as the job's copy, so the next
+# stretch was pointed at it and the stretch's check measured nothing).
+LIBRARY_ACTIONS = ("copy_library", "add_part", "add_passive", "save_library", "set_model", "take_import_parts")
 
 
 def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
@@ -351,7 +355,7 @@ class BoardJobAgent(MechanicalWorker):
             self._presentation_scope = replace(scope, work_copy_revision=receipt["work_copy_revision"])
             journal["work_copy"] = {"work_copy_id": scope.work_copy_id,
                                     "work_copy_revision": receipt["work_copy_revision"]}
-        elif scope is None and receipt.get("work_copy_id"):
+        elif scope is None and receipt.get("work_copy_id") and receipt.get("action") not in LIBRARY_ACTIONS:
             journal["work_copy"] = {"work_copy_id": receipt["work_copy_id"],
                                     "work_copy_revision": receipt.get("work_copy_revision", "")}
         journal["receipts"] = (journal.get("receipts", []) + [receipt])[-RECEIPTS_KEPT:]

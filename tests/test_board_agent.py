@@ -368,9 +368,24 @@ class BoardAgentTests(unittest.TestCase):
                 values = {"action": "edit", "result": {"work_copy_id": "w" * 32, "work_copy_revision": "r"}}
             return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
                 item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED, values))
-        model = SessionModel([call({"action": "edit"})] * 12)
+        model = SessionModel([call({"action": "edit"}), call({"action": "copy_library"})]
+                             + [call({"action": "edit"})] * 12)
         agent = BoardJobAgent(model, dispatch, (KICAD,), Path(self.folder.name))
+        library_copy = "l" * 32
+        board_dispatch = dispatch
+
+        def dispatch_library(item):
+            if item.arguments.get("action") == "copy_library":
+                self.dispatched.append(item)
+                return CapabilityAttempt(item, CapabilityAttemptDisposition.EXECUTED, True, CapabilityResult(
+                    item.call_id, item.capability_id, CapabilityResultState.SUCCEEDED,
+                    {"action": "copy_library", "result": {"work_copy_id": library_copy, "work_copy_revision": "x"}}))
+            return board_dispatch(item)
+        agent._board_dispatch = dispatch_library
         first = agent.work(job_id=None, brief="Clean up the import.", message=None, max_calls=2)
+        # A library copy never becomes the job's copy: the stretch measures the board copy.
+        self.assertEqual(json.loads((Path(self.folder.name) / (first["job_id"] + ".json")).read_text())
+                         ["work_copy"]["work_copy_id"], "w" * 32)
         job = first["job_id"]
         self.assertEqual(first["progress"]["now"]["erc_errors"], 16)
         self.assertNotIn("moved", first["progress"])
