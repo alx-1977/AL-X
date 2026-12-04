@@ -315,6 +315,26 @@ class P0026Replay(unittest.TestCase):
             self.assertEqual(inventory(spare_root / "project"), before)
             self.assertFalse(runtime.provider._load(spare)[1].get("taint"))
             self.assertLess(time.monotonic() - started, 600)
+            # Every other part in one call, as the import carries it (Friedl, 4 Dec 2026: take the
+            # client's parts as they are, then check in bulk; the rerun took 0 of 99 in 870 calls).
+            plan = found["import"]["parts_to_take"]
+            # 103 of the 109 left: the other six are chip resistors and capacitors with no match yet.
+            self.assertEqual(sum(len(entry["refs"]) for entry in plan), 103)
+            fresh = _plain(call("copy_library").values)["work_copy_id"]
+            everything = _plain(call("take_import_parts", work_copy_id=work, library_copy_id=fresh,
+                                      all_parts=True).values)
+            named = [entry for entry in plan if entry["mpn"] and not entry["in_library"]]
+            # Every reference is taken, or refused saying why (Altium's copies of one symbol merge).
+            self.assertEqual(sum(len(item["refs"]) for item in everything["taken"] + everything["refused"]),
+                             sum(len(entry["refs"]) for entry in named), everything["refused"])
+            self.assertGreaterEqual(len(everything["taken"]), 55, everything["refused"])
+            # One part number on two footprints is listed for comparing, never two library parts.
+            for item in everything["refused"]:
+                self.assertRegex(item["why"], "footprints|symbols")
+            self.assertEqual(len(everything["swaps"]), len(everything["taken"]))
+            # Parts the import names no number for are left for her to look up, never guessed.
+            self.assertIn("D3", [ref for entry in plan if not entry["mpn"] for ref in entry["refs"]])
+            self.assertLess(time.monotonic() - started, 900)
 
 
 if __name__ == "__main__":

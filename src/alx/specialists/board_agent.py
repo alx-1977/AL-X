@@ -45,8 +45,10 @@ RECEIPTS_KEPT = 40
 NOTEBOOK_KEPT = 80
 # Reads whose answer cannot change during a job: kept, and an identical call answered from
 # them without running again. Reads of the work copy are never kept: edits change it.
-# find_part is not here: the library grows during a job (add_part, write-back), review of #247.
 UNCHANGING_READS = ("read_reference", "fetch_datasheet")
+# Library searches are kept until the library changes: any library action that succeeds forgets
+# them (review of #247: the library grows during a job; P0026 rerun: 324 searches, 45 repeats).
+LIBRARY_READS = ("find_part", "search_jlc")
 # A facts lookup is kept too until facts are next saved (28 Nov replay: six of 17 lookups asked
 # again for a part a few calls after the first answer).
 # The part_facts fields that save facts: the one list in the contracts (PR #259 review).
@@ -64,11 +66,22 @@ LIBRARY_ACTIONS = ("copy_library", "add_part", "add_passive", "save_library", "s
                    "add_alternative")
 
 
+def _library_read(key: str) -> bool:
+    """Whether a kept read is a library search, which a library change makes out of date."""
+    try:
+        capability, arguments = json.loads(key)
+    except (TypeError, ValueError):
+        return False
+    return capability == "kicad" and isinstance(arguments, dict) and arguments.get("action") in LIBRARY_READS
+
+
 def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
     """The key of a read whose answer cannot change during the job, or None."""
     if capability_id == "kicad" and arguments.get("action") == "part_facts":
         if any(arguments.get(k) for k in FACTS_SAVES):
             return None
+        return json.dumps([capability_id, dict(arguments)], sort_keys=True, default=str)
+    if capability_id == "kicad" and arguments.get("action") in LIBRARY_READS:
         return json.dumps([capability_id, dict(arguments)], sort_keys=True, default=str)
     if capability_id != "kicad" or arguments.get("action") not in UNCHANGING_READS:
         return None
@@ -708,6 +721,10 @@ class BoardJobAgent(MechanicalWorker):
                             # Facts saved: only that part's earlier lookup is out of date (P0026:
                             # every save threw away every other part's facts, and they were asked again).
                             for old in [k for k in reads if _facts_part(k) in (None, asked.get("part"))]:
+                                del reads[old]
+                            self._save_reads(job_id, reads)
+                        if asked.get("action") in LIBRARY_ACTIONS:
+                            for old in [k for k in reads if _library_read(k)]:
                                 del reads[old]
                             self._save_reads(job_id, reads)
                         if key is not None:

@@ -2,7 +2,9 @@
 from dataclasses import replace
 from enum import Enum
 
-from alx.contracts.kicad import CATEGORIES as PART_CATEGORIES, KINDS as PIN_KINDS, SPECS as RATING_SPECS
+from collections.abc import Mapping
+
+from alx.contracts.kicad import CATEGORIES as PART_CATEGORIES, KINDS as PIN_KINDS, NEXT_STEPS, SPECS as RATING_SPECS
 from alx.contracts import (
     CapabilityDefinition, CapabilityResult, CapabilityResultState,
     SideEffect, StructuredSchema, ValueKind,
@@ -695,8 +697,10 @@ START_IMPORT = CapabilityDefinition('start_import',
     'Start the clean-up of an Altium project he imported in KiCad (project_dir: the folder he saved the '
     'import in), in one call: a new work copy whose root sheet takes the other pages as children (the '
     'links Altium left to .SchDoc files point at the saved pages), checked as check checks a new copy. '
-    'import lists what the clean-up needs: parts_to_take (every part that is not a resistor or capacitor '
-    'and not on the FireFli library), passives (swaps: every resistor and capacitor already matched to a '
+    'import lists what the clean-up needs: parts_to_take (one entry per part that is not a resistor or '
+    'capacitor and not on the FireFli library: its refs, the part number, maker, datasheet and description '
+    'the import carries, the library it belongs in, in_library when the library already holds it, similar '
+    'library parts to judge, and what is missing), passives (swaps: every resistor and capacitor already matched to a '
     'FireFli part by value and size, ready for swap_part; unmatched: what has no match and why), and '
     'option_parts (every 0 ohm link and jumper, the nets it joins and whether it is fitted: which are '
     'fitted is his to say). An import copy lists every ERC error, not only new ones, and its schematic '
@@ -710,23 +714,30 @@ MATCH_PASSIVES = CapabilityDefinition('match_passives',
     'A board copy\'s resistors and capacitors not yet on FireFli parts, matched by value and size with any '
     'rated voltage, dielectric and tolerance the drawing gives (passives.swaps, ready for swap_part swaps), '
     'and what has no match and why (passives.unmatched: add a capacitor with add_passive from find_part\'s '
-    'JLC candidates, then match again). option_parts: every 0 ohm link and jumper with its nets. Reads only.',
+    'JLC candidates, then match again). parts_to_take: the other parts\' intake plan, as start_import gives '
+    'it. option_parts: every 0 ohm link and jumper with its nets. Reads only.',
     obj({'work_copy_id': S}, ('work_copy_id',)),
-    obj({'work_copy_id': S, 'work_copy_revision': S, 'passives': MAP, 'option_parts': array(MAP)},
+    obj({'work_copy_id': S, 'work_copy_revision': S, 'passives': MAP, 'parts_to_take': array(MAP),
+         'option_parts': array(MAP), 'next': S},
         ('work_copy_id', 'work_copy_revision', 'passives')),
     SideEffect.NONE, FAILURES)
 TAKE_IMPORT_PARTS = CapabilityDefinition('take_import_parts',
-    'Take parts of an import into a copy_library work copy (library_copy_id) as the import drew them, the '
+    'Take an import\'s parts into a copy_library work copy (library_copy_id) as the import drew them, the '
     'way P0005 was converted: the symbol from the schematic, the footprint as placed on the board with its '
     '3D model, renamed after the part number, with only FireFli\'s fields. work_copy_id is the board copy. '
-    'parts: up to 150 {refs, library (ICs, Semiconductors, Connectors, Misc, Inductors, Power ...), mpn, '
-    'manufacturer, description, datasheet, lcsc (empty when JLC does not stock it), note?}; refs on one '
-    'drawing only. Each taken part says whether it is complete (a part without an LCSC number or a 3D model '
-    'is listed as missing it, for him). Then save_library (no approval) and swap_part with swaps. A '
-    'footprint is checked against the datasheet land pattern with check_layout afterwards.',
-    obj({'work_copy_id': S, 'library_copy_id': S, 'parts': array(MAP)},
-        ('work_copy_id', 'library_copy_id', 'parts')),
-    obj({'taken': array(MAP), 'refused': array(MAP), 'library_copy_id': S, 'work_copy_revision': S, 'next': S},
+    'all_parts true takes, in one call, every part of the intake plan (start_import or match_passives '
+    'parts_to_take) that names a part number, with the number, maker, datasheet and description the import '
+    'carries; a part the library already holds is used, never made again. parts adds or corrects entries: '
+    'up to 150 {refs, library?, mpn?, manufacturer?, description?, datasheet?, lcsc?, note?}, each field '
+    'given overriding the import\'s; refs on one drawing only. A part the import names no number for is '
+    'refused saying so: look it up and give mpn. Each taken part says whether it is complete (missing '
+    'datasheet, maker, LCSC number or 3D model listed, for later). Then save_library (no approval), '
+    'swap_part with swaps, and check the footprints against their datasheets with check_layout: only '
+    'those that differ go to him.',
+    obj({'work_copy_id': S, 'library_copy_id': S, 'all_parts': B, 'parts': array(MAP)},
+        ('work_copy_id', 'library_copy_id')),
+    obj({'taken': array(MAP), 'refused': array(MAP), 'library_copy_id': S, 'work_copy_revision': S,
+         'swaps': array(MAP), 'next': S},
         ('taken', 'refused', 'library_copy_id')),
     SideEffect.NONE, FAILURES)
 
@@ -1060,6 +1071,10 @@ def build_kicad_executors(provider, call_id_source):
                     # An unexpected fault says what it was, so it is not guessed at
                     # (15 Nov: seven bare unsupported_project replies in a row).
                     failure['fault'] = ('%s: %s' % (type(error).__name__, error))[:300]
+                # Every refusal says the way forward (P0026 rerun, 4 Dec 2026).
+                given = failure.get('recovery') if isinstance(failure.get('recovery'), Mapping) else {}
+                if not given.get('detail'):
+                    failure['recovery'] = {**given, 'detail': NEXT_STEPS.get(code, NEXT_STEPS['unavailable'])}
         elif contract is None:
             failure['reason'] = 'action must be one of ' + ', '.join(item.value for item in KiCadAction)
         else:

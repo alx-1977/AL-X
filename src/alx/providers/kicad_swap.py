@@ -32,7 +32,8 @@ def expand_refs(refs) -> list[str]:
             if last < first or last - first > 200:
                 raise ValueError('%s is not a range of references' % given)
             out.extend('%s%d' % (span.group(1), n) for n in range(first, last + 1))
-        elif re.fullmatch(r'[A-Za-z_]+\d+[A-Za-z]?', given):
+        elif re.fullmatch(r'[A-Za-z_]+\d+[A-Za-z]?', given) or re.fullmatch(r'[A-Za-z_]{2,}', given):
+            # A reference with no number is a reference too (P0026: JGND, a ground jumper).
             out.append(given)
         else:
             raise ValueError('%r is not a reference' % given)

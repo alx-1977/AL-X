@@ -251,8 +251,14 @@ def fetch_datasheet(part: str, manufacturer: str, folder: Path, *, client: Any,
             pending.replace(record)
             return {"path": str(target), "source": source, "url": link, "tried": tried}
     if candidates:
-        raise DatasheetError("ambiguous_part", "%s is not one exact part number; DigiKey lists %d: call again "
-                             "with the exact part_number you choose" % (part, len(candidates)), candidates)
+        # The numbers themselves, so the next call can use one (P0026 rerun: "DigiKey lists 1" and
+        # no number given; 43650-0201 is 0436500201 at DigiKey).
+        numbers = ", ".join(item["part_number"] for item in candidates[:8])
+        if len(candidates) == 1:
+            raise DatasheetError("ambiguous_part", "DigiKey lists %s as %s: call again with part_number %s"
+                                 % (part, numbers, numbers), candidates)
+        raise DatasheetError("ambiguous_part", "%s is not one exact part number; DigiKey lists %d (%s): call again "
+                             "with the exact part_number you choose" % (part, len(candidates), numbers), candidates)
     # What is already saved under a similar name (25 Nov: twelve guessed names for the M-SoM
     # while M524MEA's datasheet sat in the folder).
     stem = re.sub(r"[^a-z0-9]", "", part.lower())

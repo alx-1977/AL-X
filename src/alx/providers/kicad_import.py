@@ -249,6 +249,109 @@ def _symbol_of(row: dict[str, str], kind: str) -> str:
     return '%s:%s' % ('FireFli_Resistors' if kind == 'R' else 'FireFli_Capacitors', row['MPN'])
 
 
+# ---------------------------------------------------------------- intake of the other parts
+
+# Where an import keeps a part's number, maker and datasheet: KiCad's and FireFli's own fields,
+# then Altium's vault fields (P0026: MANUFACTURER PART NUMBER, PARTNUMBER, COMPONENTLINK1URL).
+MPN_FIELDS = ('MPN', 'MANUFACTURER PART NUMBER', 'Manufacturer Part Number', 'PARTNUMBER', 'PART NUMBER')
+MAKER_FIELDS = ('Manufacturer', 'MANUFACTURER', 'MANUFACTURER NAME', 'Manufacturer Name')
+
+
+def import_data(fields: dict[str, str]) -> dict[str, str]:
+    """A part's number, maker, datasheet and description as the import carries them (4 Dec 2026,
+    Friedl: take the client's parts as they are, then check them; AL/X looked each one up and
+    took none of 99). A value that is one word of letters and digits is the part number when no
+    field names one (SMF3.3, ECA1VHG472); a description ("BLUE LED 0603") is not."""
+    def first(names):
+        return next((str(fields[name]).strip() for name in names if str(fields.get(name) or '').strip()), '')
+    mpn = first(MPN_FIELDS).strip('\'"` ')
+    value = _value(fields).strip().strip('\'"` ')
+    # One word of letters and digits (SMF3.3), or a long catalogue number (691322110002, 43650-0201).
+    if not mpn and (re.fullmatch(r'(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9.+/_#,-]{3,}', value)
+                    or re.fullmatch(r'\d[\d-]{6,}\d', value)):
+        mpn = value
+    links = sorted((name for name in fields if re.fullmatch(r'COMPONENTLINK\d+URL', name)),
+                   key=lambda name: (not re.search(r'(?i)data', fields.get(name.replace('URL', 'DESCRIPTION'), '')),
+                                     name))
+    datasheet = str(fields.get('Datasheet') or '').strip()
+    if not re.match(r'(?i)https?://', datasheet):
+        datasheet = next((str(fields[name]).strip() for name in links
+                          if re.match(r'(?i)https?://', str(fields[name]).strip())), '')
+    return {'mpn': mpn, 'manufacturer': first(MAKER_FIELDS), 'datasheet': datasheet,
+            'description': str(fields.get('Description') or '').strip() or value}
+
+
+def _letters(ref: str) -> str:
+    found = re.match(r'[A-Za-z]+', ref)
+    return found.group(0).upper() if found else ''
+
+
+def _key(mpn: str) -> str:
+    return re.sub(r'[^A-Z0-9]', '', mpn.upper())
+
+
+def library_rows(library: Path) -> dict[str, list[dict[str, str]]]:
+    """Every FireFli catalogue's rows, by library name (FireFli_ICs, ...)."""
+    out = {}
+    for table in sorted((Path(library) / 'catalogue').glob('FireFli_*.csv')):
+        out[table.stem] = catalogue_rows(library, table.stem)
+    return out
+
+
+def library_for(ref: str, rows: dict[str, list[dict[str, str]]]) -> str:
+    """The FireFli library a reference letter belongs in, from where the library already keeps parts
+    of that letter (Q and D in Semiconductors, J and P in Connectors); Misc when none has it."""
+    letters = _letters(ref)
+    counts = {name: sum(1 for row in table if _letters(row.get('Reference', '')) == letters)
+              for name, table in rows.items()}
+    best = max(counts, key=lambda name: (counts[name], name == 'FireFli_Misc'), default=None)
+    return (best if best and counts[best] else 'FireFli_Misc').replace('FireFli_', '')
+
+
+def _similar(mpn: str, rows: dict[str, list[dict[str, str]]], library: str) -> list[dict[str, str]]:
+    """Library parts whose part number shares the base of this one (BSS123 for BSS123LT1G), for
+    AL/X to judge: same part from another maker or packing, or not."""
+    key = _key(mpn)
+    out = []
+    for name, table in rows.items():
+        for row in table:
+            other = _key(row.get('MPN', ''))
+            common = len(next((key[:i] for i in range(min(len(key), len(other)), 0, -1) if key[:i] == other[:i]), ''))
+            if other and other != key and common >= 5 and common >= 0.6 * min(len(key), len(other)):
+                out.append({'part': '%s:%s' % (name, part_name(row['MPN'])), 'mpn': row['MPN'],
+                            'description': row.get('Description', ''), 'footprint': row.get('Footprint', '')})
+    return sorted(out, key=lambda row: row['part'])[:3]
+
+
+def intake_plan(project: Path, library: Path | None) -> list[dict[str, Any]]:
+    """The import's parts that are not resistors or capacitors and not on the FireFli library, one
+    entry per part: its references (same part number, drawing and footprint), what the import says it
+    is, the library it belongs in, and the FireFli part that already is it (same part number) or
+    looks like it. A part the library already holds is used, never made again (Friedl, 4 Dec 2026:
+    no ten different 10k 0603 resistors)."""
+    rows = library_rows(library) if library is not None else {}
+    index = {}
+    for name, table in rows.items():
+        for row in table:
+            index.setdefault(_key(row.get('MPN', '')), '%s:%s' % (name, part_name(row.get('MPN', ''))))
+    groups: dict[tuple, dict[str, Any]] = {}
+    for ref, part in sorted(placed_parts(project).items(), key=lambda item: ref_order(item[0])):
+        if is_firefli(part['lib_id']) or part['lib_id'].startswith('power:') or _chip_passive(ref, part['fields']):
+            continue
+        data = import_data(part['fields'])
+        key = (part['lib_id'], part['drawing'], part['fields'].get('Footprint', ''), data['mpn'] or _value(part['fields']))
+        if key in groups:
+            groups[key]['refs'].append(ref)
+            continue
+        found = index.get(_key(data['mpn'])) if data['mpn'] else None
+        groups[key] = {'refs': [ref], **data, 'value': _value(part['fields']),
+                       'footprint': part['fields'].get('Footprint', ''), 'library': library_for(ref, rows),
+                       'in_library': found,
+                       'similar': [] if found or not data['mpn'] else _similar(data['mpn'], rows, ''),
+                       'missing': [name for name in ('mpn', 'manufacturer', 'datasheet') if not data[name]]}
+    return list(groups.values())
+
+
 # ---------------------------------------------------------------- option parts
 
 def option_parts(project: Path, board_text: str) -> list[dict[str, Any]]:

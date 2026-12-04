@@ -29,7 +29,10 @@ BOARD_AGENT_KICAD_ACTIONS = tuple(item.value for item in (
     KiCadAction.INSPECT_SCHEMATIC, KiCadAction.TAKE_EDITS, KiCadAction.SELECT, KiCadAction.FIND_PART,
     KiCadAction.ADD_PART, KiCadAction.COPY_LIBRARY, KiCadAction.SWAP_PART,
     KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.SAVE_LIBRARY,
-    KiCadAction.SET_MODEL, KiCadAction.START_IMPORT, KiCadAction.MATCH_PASSIVES, KiCadAction.TAKE_IMPORT_PARTS))
+    KiCadAction.SET_MODEL, KiCadAction.START_IMPORT, KiCadAction.MATCH_PASSIVES, KiCadAction.TAKE_IMPORT_PARTS,
+    # Looking for parts and replacements (4 Dec 2026, P0026 rerun: her tool told her to search JLC
+    # for a replacement and the board job refused the search three times).
+    KiCadAction.SEARCH_JLC, KiCadAction.COMPARE_PARTS, KiCadAction.CHECK_STOCK, KiCadAction.ADD_ALTERNATIVE))
 
 
 def board_agent_call_refusal(call: CapabilityCall) -> CapabilityAttempt | None:

@@ -188,11 +188,15 @@ class Datasheets(unittest.TestCase):
         self.assertEqual(len(asked), 2)  # token and query, once
 
 
-def test_find_part_is_asked_afresh_because_the_library_grows_during_a_job():
-    # Review of #247: a cached "not found" told her to make a part she had just added.
-    from alx.specialists.board_agent import _read_key
-    assert _read_key("kicad", {"action": "find_part", "query": "74LVC1G123"}) is None
-    assert _read_key("kicad", {"action": "fetch_datasheet", "part": "74LVC1G123"}) is not None
+def test_find_part_is_asked_afresh_once_the_library_changes():
+    # Review of #247: a cached "not found" told her to make a part she had just added. P0026 rerun
+    # (4 Dec 2026): 45 repeat searches. A search is kept until a library action, which forgets it.
+    from alx.specialists.board_agent import LIBRARY_ACTIONS, _library_read, _read_key
+    key = _read_key("kicad", {"action": "find_part", "query": "74LVC1G123"})
+    assert key is not None and _library_read(key)
+    assert {"add_part", "add_passive", "save_library", "take_import_parts"} <= set(LIBRARY_ACTIONS)
+    datasheet = _read_key("kicad", {"action": "fetch_datasheet", "part": "74LVC1G123"})
+    assert datasheet is not None and not _library_read(datasheet)
 
 
 
