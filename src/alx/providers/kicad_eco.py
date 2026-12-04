@@ -13,22 +13,20 @@ from pathlib import Path
 from alx.providers.kicad_library_parts import REQUIRED_FIELDS, is_library_id, is_power_ref, ref_order
 
 # The fields every FireFli part carries when it is complete (D-085, library first).
-SHOWN_FIELDS = ('value', 'footprint', 'mpn', 'manufacturer', 'lcsc')
+SHOWN_FIELDS = ('value', 'footprint', 'mpn', 'manufacturer', 'lcsc', 'fitted')
 
 
 def parts_list(folder: Path) -> dict[str, dict]:
     """Every placed part of a project's schematics by reference: its library part and the fields
     a change order shows. Power symbols and flags (#PWR, #FLG) are not parts."""
-    from alx.providers.kicad_swap import _placed
-    found = {}
-    for names, lib_id, _own, fields, _key in _placed(Path(folder)):
-        for ref in names:
-            if is_power_ref(ref):
-                continue
-            found[ref] = {'part': lib_id, 'value': fields.get('Value', ''),
-                          'footprint': fields.get('Footprint', ''), 'mpn': fields.get('MPN', ''),
-                          'manufacturer': fields.get('Manufacturer', ''), 'lcsc': fields.get('LCSC', '')}
-    return found
+    from alx.providers.kicad_swap import placed_parts
+    # Whether it is fitted is part of what a change order shows (PR #259 review: a part made not
+    # fitted changed nothing the order listed).
+    return {ref: {'part': part['lib_id'], 'value': part['fields'].get('Value', ''),
+                  'footprint': part['fields'].get('Footprint', ''), 'mpn': part['fields'].get('MPN', ''),
+                  'manufacturer': part['fields'].get('Manufacturer', ''), 'lcsc': part['fields'].get('LCSC', ''),
+                  'fitted': not part['dnp']}
+            for ref, part in placed_parts(Path(folder)).items() if not is_power_ref(ref)}
 
 
 def part_changes(before: dict[str, dict], after: dict[str, dict], reasons: dict | None = None) -> list[dict]:
@@ -120,6 +118,52 @@ def _model_present(footprint_text: str, library_root: Path) -> tuple[bool, str]:
     return False, '3D model (%s not found)' % models[0]
 
 
+def board_changes(original_text: str, copy_text: str) -> dict:
+    """What changed on the board itself, part by part, beside the schematic: footprints moved, turned,
+    flipped, made not fitted, given another footprint or another 3D model; and the copper counts
+    (PR #259 review: board-only changes showed in the change order only as a file name)."""
+    from alx.providers.kicad import sexpr
+    from alx.providers.kicad_index import board_index
+
+    def parts(board_text):
+        found = {o['ref']: o for o in board_index(board_text)['objects'] if o['kind'] == 'part' and o['ref']}
+        models: dict[str, list[str]] = {}
+        for footprint in sexpr(board_text).named('footprint'):
+            ref = next((str(p.children[2]) for p in footprint.named('property')
+                        if len(p.children) > 2 and p.children[1] == 'Reference'), '')
+            models[ref] = sorted(str(m.children[1]) for m in footprint.named('model') if len(m.children) > 1)
+        return found, models
+
+    def copper(board_text):
+        kinds: dict[str, int] = {}
+        for o in board_index(board_text)['objects']:
+            if o['kind'] in ('track', 'arc', 'via', 'zone'):
+                kinds[o['kind']] = kinds.get(o['kind'], 0) + 1
+        return kinds
+    (old, old_models), (new, new_models) = parts(original_text), parts(copy_text)
+    out: dict = {'moved': [], 'turned': [], 'flipped': [], 'footprint': [], 'fitted': [], 'model': []}
+    for ref in sorted(set(old) & set(new), key=ref_order):
+        a, b = old[ref], new[ref]
+        if any(abs(float(x) - float(y)) > 1e-4 for x, y in zip(a['at'], b['at'])):
+            out['moved'].append({'ref': ref, 'was': list(a['at']), 'now': list(b['at'])})
+        if abs(float(a['rotation']) - float(b['rotation'])) > 1e-4:
+            out['turned'].append({'ref': ref, 'was': a['rotation'], 'now': b['rotation']})
+        if a['side'] != b['side']:
+            out['flipped'].append({'ref': ref, 'was': a['side'], 'now': b['side']})
+        if a['footprint'] != b['footprint']:
+            out['footprint'].append({'ref': ref, 'was': a['footprint'], 'now': b['footprint']})
+        if a['dnp'] != b['dnp']:
+            out['fitted'].append({'ref': ref, 'was': not a['dnp'], 'now': not b['dnp']})
+        if old_models.get(ref) != new_models.get(ref):
+            out['model'].append({'ref': ref, 'was': old_models.get(ref), 'now': new_models.get(ref)})
+    out['added'] = sorted(set(new) - set(old), key=ref_order)
+    out['removed'] = sorted(set(old) - set(new), key=ref_order)
+    was, now = copper(original_text), copper(copy_text)
+    out['copper'] = {kind: {'was': was.get(kind, 0), 'now': now.get(kind, 0)}
+                     for kind in sorted(set(was) | set(now)) if was.get(kind, 0) != now.get(kind, 0)}
+    return {key: value for key, value in out.items() if value}
+
+
 def jlc_stock(catalogue: Path, lcsc: str) -> int | None:
     """The stock of one LCSC number in the local JLC catalogue, or None when it is not listed."""
     connection = sqlite3.connect('file:%s?mode=ro' % catalogue, uri=True)
@@ -158,4 +202,4 @@ def completeness(fields: dict, footprint_text: str | None, library_root: Path,
     return {'complete': not missing, 'missing': missing, 'stock': stock}
 
 
-__all__ = ['completeness', 'designator_mismatches', 'designator_styles', 'jlc_stock', 'part_changes', 'parts_list']
+__all__ = ['board_changes', 'completeness', 'designator_mismatches', 'designator_styles', 'jlc_stock', 'part_changes', 'parts_list']

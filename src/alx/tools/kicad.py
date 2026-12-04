@@ -462,7 +462,9 @@ APPROVE_STEP = CapabilityDefinition('approve_step',
 CHANGE_ORDER = CapabilityDefinition('change_order',
     'The change order of a board job (D-085), built by code from your copy against his original so '
     'nothing is left out: every part added, removed, replaced or changed (reference, old and new part, '
-    'value, footprint, MPN, maker, LCSC, your reason), each new library part and whether it is complete, '
+    'value, footprint, MPN, maker, LCSC, whether fitted, your reason; a replaced part with its pin table), '
+    'board (parts moved, turned, flipped, given another footprint or 3D model, made not fitted, and copper '
+    'added or removed), each new library part and whether it is complete, '
     'its JLC stock as of the catalogue date, the steps, DRC and ERC findings new or fixed against his '
     'original, the files write_back will write, and what you are unsure of with your suggestion. It comes '
     'after his schematic and placement approvals, never instead of them. When the job is done, open the '
@@ -473,7 +475,7 @@ CHANGE_ORDER = CapabilityDefinition('change_order',
     obj({'work_copy_id': S, 'reasons': MAP, 'unsure': array(obj({'item': S, 'suggestion': S}, ('item',)))},
         ('work_copy_id',)),
     obj({'change_order_id': S, 'work_copy_id': S, 'work_copy_revision': S, 'project': S, 'parts': array(MAP),
-         'parts_total': I, 'library_parts': array(MAP), 'jlc_stock': MAP, 'steps': MAP,
+         'parts_total': I, 'library_parts': array(MAP), 'jlc_stock': MAP, 'steps': MAP, 'board': MAP,
          'drc_against_original': MAP, 'erc_new': MAP, 'files_to_write': array(S), 'unsure': array(MAP),
          'next': S},
         ('change_order_id', 'work_copy_id', 'work_copy_revision', 'parts', 'files_to_write', 'next')),

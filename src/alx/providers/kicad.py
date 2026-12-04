@@ -5042,9 +5042,27 @@ class KiCadProvider:
             drc = self._compared(root, meta, signatures)
             erc = self._erc(root, meta, against_original=True)
             files = self._changed_files(root, meta)
+            # The board's own changes and each replaced part's pins, so the order shows all that his
+            # yes covers (PR #259 review).
+            from alx.providers.kicad_eco import board_changes
+            board = (board_changes(his_board.read_text(), her_board.read_text())
+                     if his_board.is_file() and her_board.is_file() else {})
+            for change in changes:
+                if change['change'] != 'replaced':
+                    continue
+                was, now = change['before'].get('mpn'), change['after'].get('mpn')
+                if not was or not now or was == now:
+                    continue
+                try:
+                    compared = self._closeness(was, now, is_passive=change['ref'][:1] in ('R', 'C', 'L'))
+                    change['pins'] = {'tier': compared.get('tier'), 'pins': compared.get('pins'),
+                                      'differences': compared.get('pin_differences') or compared.get('differences')}
+                except KiCadError as error:
+                    change['pins'] = {'not_compared': (error.recovery or {}).get('detail', str(error))}
             order = {
                 'work_copy_revision': revision, 'project': str(meta['source']),
                 'parts': changes[:300], 'parts_total': len(changes), 'library_parts': library_parts,
+                'board': board,
                 'jlc_stock': stock,
                 'steps': steps,
                 'drc_against_original': drc,

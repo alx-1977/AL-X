@@ -56,6 +56,35 @@ class PartChanges(unittest.TestCase):
             self.assertEqual(found["Q1"]["mpn"], "WSD2098DN23")
 
 
+    def test_a_part_made_not_fitted_is_in_the_change_order(self) -> None:
+        """PR #259 review: a fitted part made not fitted changed nothing the order listed."""
+        with tempfile.TemporaryDirectory() as folder:
+            sheet = Path(folder) / "a.kicad_sch"
+            fields = ("FireFli_Semiconductors:WSD2098DN23", "Q1", "WSD", "FireFli_Semiconductors:DFN-6",
+                      "WSD2098DN23", "C1")
+            sheet.write_text(SHEET % fields)
+            before = parts_list(Path(folder))
+            sheet.write_text((SHEET % fields).replace('\t\t(property "Reference" "Q1")',
+                                                      '\t\t(dnp yes)\n\t\t(property "Reference" "Q1")', 1))
+            changes = part_changes(before, parts_list(Path(folder)))
+            self.assertEqual([(c["ref"], c["change"], c["fields_changed"]) for c in changes],
+                             [("Q1", "changed", ["fitted"])])
+
+    def test_board_only_changes_are_listed(self) -> None:
+        """PR #259 review: a board-only change showed only as a file name."""
+        from alx.providers.kicad_eco import board_changes
+        from test_kicad_index import BOARD
+        moved = BOARD.replace("(at 10 20 90)", "(at 11 20 90)", 1).replace(
+            '(uuid "fp-c1")', '(uuid "fp-c1")\n\t\t(model "${FIREFLI_KICAD_LIB}/3dmodels/C.step")', 1).replace(
+            '\t(via (at 12 22)', '\t(via (at 15 22) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net "GND") '
+            '(uuid "via-2"))\n\t(via (at 12 22)', 1)
+        found = board_changes(BOARD, moved)
+        self.assertEqual(found["moved"], [{"ref": "R1", "was": [10.0, 20.0], "now": [11.0, 20.0]}])
+        self.assertEqual(found["model"][0]["ref"], "C1")
+        self.assertEqual(found["copper"], {"via": {"was": 1, "now": 2}})
+        self.assertEqual(board_changes(BOARD, BOARD), {})
+
+
 class Completeness(unittest.TestCase):
     def catalogue(self, folder: Path, stock: int) -> Path:
         path = folder / "jlc.sqlite3"
