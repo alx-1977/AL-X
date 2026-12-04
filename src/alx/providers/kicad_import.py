@@ -137,6 +137,18 @@ def _tolerance(fields: dict[str, str]) -> float | None:
 
 
 
+def _tolerance_percent(row: dict[str, str], amount: float) -> float | None:
+    """A catalogue row's tolerance in percent: '±1%' is 1; a C0G part's '±0.25 pF' is that share of its
+    value (amount, in pF). None when the row does not state one."""
+    given = str(row.get('Tolerance', '')).strip().lstrip('±')
+    number = _number(given)
+    if number is None:
+        return None
+    if re.search(r'(?i)pf\s*$', given):
+        return number / amount * 100 if amount else None
+    return number if given.endswith('%') else None
+
+
 def _number(body: str) -> float | None:
     match = re.match(r'\s*(\d+(?:\.\d+)?)', str(body or ''))
     return float(match.group(1)) if match else None
@@ -178,8 +190,8 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
         if kind == 'R':
             fits = [row for row in resistors if row['Package'].startswith(size) and value_of(row['Value']) is not None
                     and abs(value_of(row['Value']) - amount) <= 1e-9 * max(amount, 1)]
-            if tolerance is not None:
-                fits = [row for row in fits if (_number(row['Tolerance'].lstrip('±')) or 100) <= tolerance]
+            if tolerance is not None and amount != 0:   # a 0 ohm jumper has no tolerance
+                fits = [row for row in fits if (_tolerance_percent(row, amount) or 100) <= tolerance]
             # A thick-film part where the drawing asks no better than 1 %: the precision series only
             # where it asks for one (P0005's rule).
             fits.sort(key=lambda row: (_number(row['Tolerance'].lstrip('±')) or 100) < 1)
@@ -188,6 +200,10 @@ def passive_matches(project: Path, library: Path) -> dict[str, Any]:
                     and abs(value_of(row['Value']) * 1e12 - amount) <= 1e-6 * amount]
             if rated is not None:
                 fits = [row for row in fits if (_number(row['Voltage']) or 0) >= rated]
+            if tolerance is not None:
+                # A tolerance the catalogue cannot state is not taken to meet the drawing (PR #259 review:
+                # a capacitor asked for at 1 % could be matched to a 10 % part).
+                fits = [row for row in fits if (_tolerance_percent(row, amount) or 100) <= tolerance]
             if dielectric == 'C0G':
                 fits = [row for row in fits if row['Dielectric'] == 'C0G']
             elif dielectric == 'X5R':

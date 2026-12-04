@@ -120,10 +120,11 @@ class Passives(unittest.TestCase):
             writer.writerow({"Value": "5.1k", "MPN": "RC0603FR-075K1L", "Resistance": "5.1kΩ", "Tolerance": "±1%", "Package": "0603 (1608 metric)"})
             writer.writerow({"Value": "0", "MPN": "RC0603JR-070RL", "Resistance": "0Ω (<50 mΩ)", "Tolerance": "jumper", "Package": "0603 (1608 metric)"})
         with (folder / "catalogue" / "FireFli_Capacitors.csv").open("w", newline="") as stream:
-            writer = csv.DictWriter(stream, ["Value", "MPN", "Capacitance", "Voltage", "Dielectric", "Package"])
+            writer = csv.DictWriter(stream, ["Value", "MPN", "Capacitance", "Voltage", "Dielectric", "Package",
+                                             "Tolerance"])
             writer.writeheader()
-            writer.writerow({"Value": "100n", "MPN": "UMK107B7104KAHT", "Capacitance": "100 nF", "Voltage": "50 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
-            writer.writerow({"Value": "100n", "MPN": "EMK107B7104KA", "Capacitance": "100 nF", "Voltage": "16 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)"})
+            writer.writerow({"Value": "100n", "MPN": "UMK107B7104KAHT", "Capacitance": "100 nF", "Voltage": "50 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)", "Tolerance": "±10%"})
+            writer.writerow({"Value": "100n", "MPN": "EMK107B7104KA", "Capacitance": "100 nF", "Voltage": "16 V", "Dielectric": "X7R", "Package": "0603 (1608 metric)", "Tolerance": "±10%"})
 
     def test_each_is_matched_by_value_and_size_or_says_why_not(self):
         with tempfile.TemporaryDirectory() as name:
@@ -138,11 +139,13 @@ class Passives(unittest.TestCase):
                 + _symbol("C1", "100nF", "lib:MY_0603", "Mylib:Cap", extra=[("VOLTE", "25v")])
                 + _symbol("C2", "100nF", "lib:MY_0603", "Mylib:Cap")
                 + _symbol("C3", "100nF", "lib:MY_0603", "Mylib:Cap", extra=[("VOLTE", "100v")])
-                + _symbol("C4", "ECA1VHG472", "lib:FP-RAD-TH", "Mylib:Cap")))
+                + _symbol("C4", "ECA1VHG472", "lib:FP-RAD-TH", "Mylib:Cap")
+                + _symbol("C5", "100nF", "lib:MY_0603", "Mylib:Cap", extra=[("VOLTE", "25v"), ("TOLERANCE", "1%")])
+                + _symbol("R4", "0E", "lib:MY_0603", extra=[("TOLERANCE", "5%")])))
             found = ki.passive_matches(design, folder)
             by_ref = {ref: swap["part"] for swap in found["swaps"] for ref in swap["refs"]}
             self.assertEqual(by_ref, {"R1": "FireFli_Resistors:RC0603FR-075K1L", "R2": "FireFli_Resistors:RC0603JR-070RL",
-                                      "C1": "FireFli_Capacitors:UMK107B7104KAHT"})
+                                      "R4": "FireFli_Resistors:RC0603JR-070RL", "C1": "FireFli_Capacitors:UMK107B7104KAHT"})
             needs = {ref: item["needs"] for item in found["unmatched"] for ref in item["refs"]}
             self.assertIn("no FireFli resistor", needs["R3"])
             # No rated voltage on the drawing and two parts in the library: the rail decides (AL/X).
@@ -151,7 +154,9 @@ class Passives(unittest.TestCase):
             # A radial electrolytic is not a chip capacitor: it is a part to take, not a passive.
             self.assertNotIn("C4", by_ref)
             self.assertNotIn("C4", needs)
-            self.assertEqual(found["counted"], 6)
+            # Asked for at 1 %, a 10 % capacitor is not a match (PR #259 review).
+            self.assertIn("C5", needs)
+            self.assertEqual(found["counted"], 8)
 
 
 class Helpers(unittest.TestCase):
