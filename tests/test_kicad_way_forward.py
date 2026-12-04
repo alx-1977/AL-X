@@ -62,5 +62,17 @@ class ImportData(unittest.TestCase):
         self.assertEqual(library_for("MH1", rows), "Misc")
 
 
+class CommonPackages(unittest.TestCase):
+    def test_common_packages_are_not_checked_again(self):
+        """Friedl, 4 Dec 2026: passives and common packages need no re-check once created."""
+        from alx.providers.kicad_import import common_package
+        self.assertEqual(common_package("x:FP-DO-214AC-MFG"), "DO-214AC")
+        self.assertEqual(common_package("", "TVS DIODE 3.3V 6.8V SOD123FL"), "SOD123FL")
+        self.assertEqual(common_package("", "MOSFET N-CH SOT-23-3"), "SOT-23-3")
+        self.assertEqual(common_package("", "LED BLUE CLEAR CHIP SMD 0603"), "0603")
+        # An unusual footprint is compared with its datasheet once.
+        self.assertIsNone(common_package("x:FP-403AE-MFG", "Schottky rectifier"))
+        self.assertIsNone(common_package("x:FP-43045-0400-MFG", "Micro-Fit header"))
+
 if __name__ == "__main__":
     unittest.main()

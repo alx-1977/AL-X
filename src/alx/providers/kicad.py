@@ -4804,7 +4804,10 @@ class KiCadProvider:
                     refused.append({'part': item.get('mpn'), 'refs': refs, 'why': 'refs: references on the schematic'})
                     continue
                 # What the import carries, then what AL/X gives over it.
-                item = {**import_data(placed[refs[0]]['fields']),
+                fields = placed[refs[0]]['fields']
+                item = {**import_data(fields), 'footprint': fields.get('Footprint', ''),
+                        'package_text': ' '.join(str(v) for k, v in fields.items()
+                                                 if re.search(r'(?i)package|case', k)),
                         **{key: value for key, value in item.items() if str(value or '').strip()}}
                 if not item.get('library'):
                     from alx.providers.kicad_import import library_for, library_rows
@@ -4922,14 +4925,14 @@ class KiCadProvider:
                 'work_copy_revision': revision,
                 'swaps': [{'refs': entry['refs'], 'part': entry['part']} for entry in taken],
                 'next': ('save_library the library copy (no approval), then swap_part with these swaps. Then '
-                         'check the taken footprints against their datasheets with check_layout, and tell him '
-                         'only those that differ (a client-report note, or a fix he chooses); give what each '
+                         'check the taken footprints marked check_footprint against their datasheets with '
+                         'check_layout (common packages are not checked), and tell him only those that differ (a client-report note, or a fix he chooses); give what each '
                          'refused part says it needs and take it again')}
 
     def _take_saved(self, ready_parts, scratch, library, real_library, refused, taken, executed):
         """Each footprint saved from the board, with its symbol and catalogue line, into the library copy."""
         from alx.providers.kicad_eco import completeness
-        from alx.providers.kicad_import import tidy_footprint
+        from alx.providers.kicad_import import common_package, tidy_footprint
         from alx.providers.kicad_library_parts import with_catalogue_row, with_symbol
         from alx.providers.kicad_passives import CACHE
         for item, refs, name, data, symbol, symbols_file in ready_parts:
@@ -4950,8 +4953,12 @@ class KiCadProvider:
                 {'Reference': prefix, **data, 'Note': str(item.get('note') or '').strip()}), encoding='utf-8')
             found = completeness(data, footprint_text, real_library or library,
                                  (real_library / CACHE) if real_library else None)
+            # A common package's land pattern is the same from every maker: not checked again
+            # (Friedl, 4 Dec 2026); anything else is compared with its datasheet once.
+            package = common_package(item.get('footprint') or '', data['Description'], item.get('package_text') or '')
             taken.append({'refs': refs, 'part': 'FireFli_%s:%s' % (item['library'], name),
-                          'complete': found['complete'], 'missing': found['missing']})
+                          'complete': found['complete'], 'missing': found['missing'],
+                          'check_footprint': package is None, **({'package': package} if package else {})})
 
     def approve_step(self, arguments):
         """Friedl approved the schematic (before the board changes) or the placement (before any

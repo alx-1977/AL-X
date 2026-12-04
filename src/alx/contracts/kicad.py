@@ -92,3 +92,12 @@ NEXT_STEPS = {
     'document_unavailable': 'the document could not be fetched: try another source for it',
     'page_failed': 'that page could not be read: try the next one',
 }
+
+
+# Packages whose land pattern is the same from every maker: a footprint on one of these is not
+# compared with the datasheet again once made (Friedl, 4 Dec 2026: "passives and other common
+# packages do not need rechecking"). Chip sizes are the FireFli passives' own sizes.
+COMMON_PACKAGES = (r'SOT-?23(-?\d)?', r'SOT-?223', r'SOT-?323', r'SOT-?363', r'SOT-?523', r'SOT-?89',
+                   r'SOD-?123F?L?', r'SOD-?323F?', r'SOD-?523', r'SOD-?923', r'SMAF?', r'SMBF?', r'SMC',
+                   r'DO-?214A[ABC]', r'DO-?219', r'MINIMELF', r'MELF', r'SOIC-?\d+', r'SO-?\d+', r'TSSOP-?\d+',
+                   r'MSOP-?\d+', r'SSOP-?\d+', r'TO-?252', r'TO-?263', r'D2?PAK', r'TO-?220', r'TO-?92')

@@ -323,6 +323,22 @@ def _similar(mpn: str, rows: dict[str, list[dict[str, str]]], library: str) -> l
     return sorted(out, key=lambda row: row['part'])[:3]
 
 
+def common_package(*names: str) -> str | None:
+    """The common package a footprint is on, from its name or the part's description, or None."""
+    from alx.contracts.kicad import COMMON_PACKAGES
+    for label in names:
+        for pattern in COMMON_PACKAGES:
+            found = re.search(r'(?<![A-Za-z0-9])(%s)(?![A-Za-z0-9])' % pattern, str(label or ''), re.I)
+            if found:
+                return found.group(1).upper()
+    # A chip size (an 0603 LED or ferrite bead) is as common as any of them.
+    for label in names:
+        size = _size_in(str(label or '').split(':')[-1])
+        if size:
+            return size
+    return None
+
+
 def intake_plan(project: Path, library: Path | None) -> list[dict[str, Any]]:
     """The import's parts that are not resistors or capacitors and not on the FireFli library, one
     entry per part: its references (same part number, drawing and footprint), what the import says it
