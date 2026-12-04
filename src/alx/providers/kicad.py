@@ -1107,7 +1107,7 @@ class KiCadProvider:
         """A capacitor from JLC's catalogue into a copy_library work copy, through the library's own
         generator: its line in generator/capacitors.py, its LCSC number in generator/lcsc.csv, then the
         generator and KiCad's re-save, exactly as build.sh does (26 Nov 2026)."""
-        from alx.providers.kicad_passives import CACHE, decode, jlc_listing, with_entry, with_lcsc_row
+        from alx.providers.kicad_passives import CACHE, CHIP_METRIC, decode, jlc_listing, with_entry, with_lcsc_row
         mpn = str(arguments.get('mpn') or '').strip()
         part = decode(mpn)
         if part is None:
@@ -1154,8 +1154,7 @@ class KiCadProvider:
             finally:
                 script.unlink(missing_ok=True)
             return {'symbol': 'FireFli_Capacitors:%s' % mpn,
-                    'footprint': 'FireFli_Capacitors:C_%s_%sMetric' % (part['size'], {
-                        '0402': '1005', '0603': '1608', '0805': '2012', '1210': '3225', '1812': '4532'}[part['size']]),
+                    'footprint': 'FireFli_Capacitors:C_%s_%sMetric' % (part['size'], CHIP_METRIC[part['size']]),
                     'part': {k: v for k, v in part.items() if k not in ('pf', 'volts')}, **listing,
                     'work_copy_id': arguments['work_copy_id'], 'work_copy_revision': self._revision(root),
                     'next': 'save_library this copy (no approval), then swap_part on the board copy'}

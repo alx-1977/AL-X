@@ -381,3 +381,13 @@ class CandidateSizes(unittest.TestCase):
         finally:
             passives.jlc_candidates, passives.catalogue_date = original, dated
         self.assertEqual(seen, ["1206", "1206", "1206", "0402"])
+
+
+class OneSizeTable(unittest.TestCase):
+    def test_every_capacitor_size_has_its_metric_name_and_decodes(self):
+        """P0026 rerun: 1206 added to one of four size lists; add_passive then failed KeyError '1206'."""
+        from alx.providers.kicad_passives import CHIP_METRIC, TAIYO_SIZE
+        for code, size in TAIYO_SIZE.items():
+            self.assertIn(size, CHIP_METRIC)
+            self.assertEqual(decode("UMK%sB7104KV-F" % code)["size"], size)
+            self.assertEqual(decode("CC%sJRNPO9BN101" % size)["size"], size)

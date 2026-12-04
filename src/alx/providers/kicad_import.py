@@ -30,13 +30,6 @@ from pathlib import Path
 from typing import Any
 
 PASSIVE_PREFIXES = ('R', 'C')
-SIZES = {'0201': '0201', '0402': '0402', '0603': '0603', '0805': '0805', '1206': '1206', '1210': '1210',
-         '1812': '1812', '2010': '2010', '2512': '2512', '0603M': '0201', '1005': '0402', '1608': '0603',
-         '2012': '0805', '3216': '1206', '3225': '1210', '4532': '1812', '5025': '2010', '6332': '2512'}
-# The size names Friedl's FireFli catalogue uses, imperial first.
-_IMPERIAL = ('0201', '0402', '0603', '0805', '1206', '1210', '1812', '2010', '2512')
-_METRIC = {'1005': '0402', '1608': '0603', '2012': '0805', '3216': '1206', '3225': '1210', '4532': '1812',
-           '5025': '2010', '6332': '2512'}
 
 
 class ImportNeedsFriedl(Exception):
@@ -94,11 +87,13 @@ def size_of(footprint: str, fields: dict[str, str]) -> str | None:
 
 
 def _size_in(body: str) -> str | None:
+    from alx.providers.kicad_passives import CHIP_METRIC
+    metric = {name: size for size, name in CHIP_METRIC.items()}
     for code in re.findall(r'(?<!\d)(\d{4})(?!\d)', str(body or '')):
-        if code in _IMPERIAL:
+        if code in CHIP_METRIC:
             return code
-        if code in _METRIC:
-            return _METRIC[code]
+        if code in metric:
+            return metric[code]
     return None
 
 
