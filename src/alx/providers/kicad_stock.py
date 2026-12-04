@@ -254,6 +254,12 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
     with ThreadPoolExecutor(max_workers=6) as pool:
         live = dict(zip(wanted, pool.map(lookup, wanted)))
     out = []
+    # Stock already given to earlier lines, by LCSC number: two lines that fall back to one
+    # alternative share its stock (PR #259 review: 60 + 60 passed against 100).
+    taken: dict[str, int] = {}
+
+    def left(code, info):
+        return info['stock'] - taken.get(code, 0)
     for line in lines:
         need = needed(line['quantity'], boards, (live.get(line['lcsc']) or {}).get('loss'))
         original = dict(line.get('original') or {}, lcsc=line['lcsc'])
@@ -274,8 +280,9 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
             info = live.get(code)
             enough = needed(line['quantity'], boards, info.get('loss')) if info else need
             entry['tried'].append({'source': source, 'lcsc': code, 'stock': info['stock'] if info else None,
-                                   'need': enough})
-            if info and info['stock'] >= enough:
+                                   'need': enough, **({'given_to_other_lines': taken[code]} if taken.get(code) else {})})
+            if info and left(code, info) >= enough:
+                taken[code] = taken.get(code, 0) + enough
                 entry['need'] = enough
                 entry['placed'] = dict(info, mpn=named.get('mpn') or info['mpn'],
                                        manufacturer=named.get('manufacturer') or info['manufacturer'])
@@ -293,8 +300,10 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
                 problems.append('%s is not listed at JLC' % code)
             else:
                 enough = needed(line['quantity'], boards, info.get('loss'))
-                if info['stock'] < enough:
-                    problems.append('JLC holds %d of %s, %d needed' % (info['stock'], code, enough))
+                if left(code, info) < enough:
+                    problems.append('JLC holds %d of %s, %d needed%s' % (
+                        info['stock'], code, enough,
+                        ' (%d already given to other lines)' % taken[code] if taken.get(code) else ''))
                 # JLC names one package differently per maker (DFN2030-6B-EP, DFN-6-EP(2x3) and DFN-6L(2x3)
                 # are the same 2x3 mm body: P0009's Q1, 1 Dec), so a differing name is his to check, not a refusal.
                 if first and info['package'] != first['package']:
@@ -305,6 +314,7 @@ def place(lines: list[dict], boards: int, lookup: Callable[[str], dict | None],
             if problems:
                 entry['problems'] = problems
             else:
+                taken[code] = taken.get(code, 0) + enough
                 entry['placed'] = info
                 entry['need'] = enough
                 entry['source'] = 'drop-in'

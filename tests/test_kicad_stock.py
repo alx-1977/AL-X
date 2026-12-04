@@ -34,6 +34,15 @@ def line(code, refs=("R1",), quantity=1, alts=()):
 
 
 class PlacementOrder(unittest.TestCase):
+    def test_lines_that_share_a_part_share_its_stock(self) -> None:
+        """PR #259 review: two lines needing 60 each both passed against a stock of 100."""
+        live = {"C1": listing("C1", 0), "C2": listing("C2", 0), "C3": listing("C3", 100, loss=0)}
+        alt = [{"lcsc": "C3", "mpn": "", "manufacturer": ""}]
+        placed = place([line("C1", ("R1",), quantity=6, alts=alt), line("C2", ("R2",), quantity=6, alts=alt)],
+                       10, live.get)
+        self.assertEqual([entry["source"] for entry in placed], ["alternative", "short"])
+        self.assertEqual(placed[1]["tried"][-1]["given_to_other_lines"], 60)
+
     def test_primary_then_alternative_then_drop_in_then_left_out(self) -> None:
         live = {"C1": listing("C1", 1000), "C2": listing("C2", 0), "C3": listing("C3", 500),
                 "C4": listing("C4", 0), "C5": listing("C5", 0), "C6": listing("C6", 900),
