@@ -461,6 +461,27 @@ s.save()
             self.assertEqual(named["not_parts"]["plain_pads"], ["J1", "J3"])
             off = _plain(call("check", work_copy_id=work).values)["library"]["refs"]
             self.assertNotIn("J1", off)
+            # One part number on two of the client's footprints (CDBA3100-HF on SMA for D18, on
+            # Comchip's "403AE" for D26 and D27): taken from the one on the datasheet's land
+            # pattern, every reference goes onto it and the difference is noted for his report.
+            diode = {"library": "Semiconductors", "mpn": "CDBA3100-HF", "manufacturer": "Comchip Technology",
+                     "description": "Schottky diode 100 V 3 A, DO-214AC (SMA)", "lcsc": "",
+                     "datasheet": "https://www.comchiptech.com/admin/files/product/CDBA340-HF%20Thru%20CDBA3100-HF%20RevB.pdf"}
+            first = _plain(call("take_import_parts", work_copy_id=work, library_copy_id=fresh,
+                                parts=[dict(diode, refs=["D18"])]).values)
+            self.assertEqual([item["part"] for item in first["taken"]], ["FireFli_Semiconductors:CDBA3100-HF"],
+                             first["refused"])
+            call("save_library", work_copy_id=fresh)
+            both = call("take_import_parts", work_copy_id=work, library_copy_id=fresh,
+                        parts=[dict(diode, refs=["D18"]), dict(diode, refs=["D26", "D27"])])
+            self.assertEqual(both.state, CapabilityResultState.SUCCEEDED, both.failure)
+            both = _plain(both.values)
+            self.assertFalse(both["refused"], both["refused"])
+            self.assertIn("footprints_unified", both, {k: str(v)[:600] for k, v in both.items()})
+            unified = both["footprints_unified"][0]
+            self.assertEqual(unified["part"], "FireFli_Semiconductors:CDBA3100-HF")
+            self.assertEqual(sorted(r for refs in unified["client_footprints"].values() for r in refs),
+                             ["D18", "D26", "D27"])
             self.assertLess(time.monotonic() - started, 900)
 
 

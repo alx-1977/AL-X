@@ -746,11 +746,12 @@ TAKE_IMPORT_PARTS = CapabilityDefinition('take_import_parts',
     'refused saying so: look it up and give mpn. Each taken part says whether it is complete (missing '
     'datasheet, maker, LCSC number or 3D model listed, for later). Then save_library (no approval), '
     'swap_part with swaps, and check the footprints against their datasheets with check_layout: only '
-    'those that differ go to him.',
+    'those that differ go to him. footprints_unified lists part numbers the client placed on several '
+    'footprints, now all on the one library part: a line for his client report.',
     obj({'work_copy_id': S, 'library_copy_id': S, 'all_parts': B, 'parts': array(MAP), 'test_pads': array(S)},
         ('work_copy_id', 'library_copy_id')),
     obj({'taken': array(MAP), 'refused': array(MAP), 'library_copy_id': S, 'work_copy_revision': S,
-         'swaps': array(MAP), 'finished': MAP, 'to_check': array(S), 'left': array(MAP), 'not_parts': MAP,
+         'swaps': array(MAP), 'finished': MAP, 'to_check': array(S), 'left': array(MAP), 'not_parts': MAP, 'footprints_unified': array(MAP),
          'next': S},
         ('taken', 'refused', 'library_copy_id')),
     SideEffect.NONE, FAILURES)

@@ -5073,16 +5073,18 @@ class KiCadProvider:
                     refused.append({'part': item['mpn'], 'why': 'no FireFli library named %s with a catalogue'
                                     % item['library']})
                     continue
-                why = same_drawing(project, refs)
-                if why:
-                    refused.append({'part': item['mpn'], 'refs': refs, 'why': why})
-                    continue
                 name = part_name(item['mpn'])
                 if in_library(symbols_file.read_text(encoding='utf-8'), name):
                     # A part already in the library keeps its drawing: one design never overwrites
-                    # another's (convert/extract.py). It is swapped to as it is.
+                    # another's (convert/extract.py). It is swapped to as it is, whatever the client
+                    # drew it with (5 Dec 2026: P0026's D26 and D27, Altium's copies _3 and _4 of one
+                    # symbol, were refused as two drawings).
                     taken.append({'refs': refs, 'part': 'FireFli_%s:%s' % (item['library'], name),
                                   'complete': None, 'already_in_library': True})
+                    continue
+                why = same_drawing(project, refs)
+                if why:
+                    refused.append({'part': item['mpn'], 'refs': refs, 'why': why})
                     continue
                 data = {'Value': item['mpn'].strip(), 'Footprint': 'FireFli_%s:%s' % (item['library'], name),
                         'Datasheet': str(item.get('datasheet') or '').strip(),
@@ -5173,6 +5175,22 @@ class KiCadProvider:
                 shutil.rmtree(scratch, ignore_errors=True)
             revision = self._revision(lib_root, lib_meta)
         swaps = [{'refs': entry['refs'], 'part': entry['part']} for entry in taken]
+        # One part number on several of the client's footprints goes onto its one library part;
+        # the difference is his client's to hear (Friedl, 5 Dec 2026: P0026's CDBA3100-HF on an
+        # SMA and a "403AE" footprint - "this should be fixed").
+        by_part = {}
+        for entry in taken:
+            if not entry.get('test_hook'):
+                by_part.setdefault(entry['part'], []).extend(entry['refs'])
+        footprint_notes = []
+        for part, part_refs in sorted(by_part.items()):
+            used = {}
+            for ref in part_refs:
+                used.setdefault(placed.get(ref, {}).get('fields', {}).get('Footprint', ''), []).append(ref)
+            if len(used) > 1:
+                footprint_notes.append({'part': part, 'client_footprints': {fp: sorted(r, key=ref_order)
+                                                                            for fp, r in sorted(used.items())},
+                                        'now': 'all on %s' % part})
         if not_parts.get('refs'):
             # Holes and plain test pads leave the BOM; they stay on the sheet and the board as drawn.
             edited = self.edit({'work_copy_id': arguments['work_copy_id'], 'intent': [],
@@ -5197,7 +5215,7 @@ class KiCadProvider:
                 finished['stopped'] = {'code': str(error), **dict(error.recovery or {})}
             return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
                     'work_copy_revision': revision, 'swaps': swaps, 'finished': finished, 'left': left,
-                    'not_parts': not_parts,
+                    'not_parts': not_parts, **({'footprints_unified': footprint_notes} if footprint_notes else {}),
                     'to_check': [entry['part'] for entry in taken if entry.get('check_footprint')],
                     'next': ('saved to the library and swapped on the schematic. Check only to_check against '
                              'their datasheets with check_layout (common packages are not checked) and tell him '
@@ -5207,7 +5225,7 @@ class KiCadProvider:
                              'taken into the library copy; saving or swapping stopped: finished.stopped says why')}
         return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],
                 'work_copy_revision': revision,
-                'swaps': swaps, 'not_parts': not_parts,
+                'swaps': swaps, 'not_parts': not_parts, **({'footprints_unified': footprint_notes} if footprint_notes else {}),
                 'next': 'done: not_parts says which are holes, plain pads and test point parts' if not swaps else ('save_library the library copy (no approval), then swap_part with these swaps. Then '
                          'check the taken footprints marked check_footprint against their datasheets with '
                          'check_layout (common packages are not checked), and tell him only those that differ (a client-report note, or a fix he chooses); give what each '
