@@ -3025,7 +3025,7 @@ def _transfer_region(src, dst, old_path, new_path, selected, crossing):
     return {"references": moved, "items": len(blocks), "crossings": crossing}
 
 
-def split_sheet(source_file, region, new_name, new_file, keep="remaining"):
+def split_sheet(source_file, region, new_name, new_file, keep="remaining", at=None):
     """Split one unique sheet instance and save both files.
 
     The region is [x0, y0, x1, y1] in mm. With keep="remaining", the new
@@ -3071,12 +3071,148 @@ def split_sheet(source_file, region, new_name, new_file, keep="remaining"):
     interface = {_unq(pin[1]) for pin in _children(source_symbol, "pin")} if source_symbol else set()
     if any(_head(item) == "hierarchical_label" and _unq(item[1]) in interface for item, _ in selected):
         raise ValueError("split would move a hierarchical label away from its parent sheet pin")
-    dst, block, new_path = _prepare_sheet(parent, paths, pages, new_name, new_file, template=root)
+    # A place for the new page's box is on the parent's own drawing only.
+    dst, block, new_path = _prepare_sheet(parent, paths, pages, new_name, new_file,
+                                          at=at if parent is src else None, template=root)
     report = _transfer_region(src, dst, old_path, new_path, selected, crossings)
     _save_new_sheet(parent, dst, block)
     if src is not parent:
         src.save()
     return report
+
+
+def _angle_towards(a, b):
+    """A label's angle at a whose text runs from a towards b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    if abs(dx) >= abs(dy):
+        return 0 if dx >= 0 else 180
+    return 270 if dy > 0 else 90
+
+
+def _grid(value, step=1.27):
+    return round(round(value / step) * step, 4)
+
+
+def move_section(source_file, region, new_name, new_file):
+    """A section of a sheet moved to a page of its own, joined back by labels (Friedl, 5 Dec
+    2026: refactor an import by moving circuit sections to new pages, as in Altium).
+
+    region is [x0, y0, x1, y1] in mm on source_file: everything wholly inside moves to the new
+    page new_file (new_name), drawn from its top left; the page is A3 when the section fits.
+    A wire cut by the region's edge ends there on both pages in a global label named after its
+    net (its label or power symbol on either side, else new_name and a number); a local label
+    used on both sides becomes global. The new page's box goes where the section was.
+    Declare {"nets_renamed": new_name, "reason": ...} in the intent: names may change, every
+    connection is still checked. Returns references, items, joined (label names) and left
+    (what could not be joined: a part across the edge, or a wire through it without an end
+    inside; move the region and try again)."""
+    x0, y0, x1, y1 = min(region[0], region[2]), min(region[1], region[3]), max(region[0], region[2]), max(region[1], region[3])
+    area = [x0, y0, x1, y1]
+    src = sheet(source_file)
+    _, crossings = _region(src, area)
+    # Drawing lines and notes across the edge stay where they are; parts and buses cannot be cut.
+    stuck = [c for c in crossings if c["kind"] in ("symbol", "bus", "bus_entry", "sheet")]
+    if stuck:
+        raise ValueError("these cross the region's edge and cannot be cut: %s; move the edge clear of them"
+                         % ", ".join(sorted({c["kind"] for c in stuck})))
+    # Net names for the cut wires, read before anything moves: a label or power symbol on the
+    # wire's wiring, inside or out.
+    root, _ = src._tree()
+    named_at = {}
+    for label in src.labels():
+        named_at.setdefault(label["at"], label["name"])
+    libs = src._libs(root)
+    for symbol in _children(root, "symbol"):
+        if src._ref(symbol).startswith("#"):
+            value = next((_unq(p[2]) for p in _children(symbol, "property") if _unq(p[1]) == "Value"), "")
+            for point in src._symbol_pins(symbol, libs).values():
+                if value and "FLG" not in src._ref(symbol):
+                    named_at.setdefault(point, value)
+    cuts, names, used, left = [], {}, set(), []
+    for crossing in crossings:
+        if crossing["kind"] != "wire":
+            continue
+        a, b = (_r(point) for point in crossing["points"][:2])
+        inside = [q for q in (a, b) if Sheet._inside(q, area)]
+        if len(inside) != 1 or len(crossing["points"]) != 2:
+            left.append({"wire": [a, b]})
+            continue
+        end_in = inside[0]
+        end_out = b if end_in == a else a
+        # Where the wire meets the edge, on the grid and on the wire.
+        if end_in[0] == end_out[0]:
+            edge = y0 if end_out[1] < y0 else y1
+            cut = (end_in[0], _grid(edge))
+        elif end_in[1] == end_out[1]:
+            edge = x0 if end_out[0] < x0 else x1
+            cut = (_grid(edge), end_in[1])
+        else:
+            left.append({"wire": [a, b]})
+            continue
+        if cut in (end_in, end_out):
+            cut = end_in
+        group, _ = src._wired_to(end_out)
+        key = frozenset(group)
+        if key not in names:
+            ends = {q for pts in group for q in pts}
+            inner, _ = src._wired_to(end_in)
+            ends |= {q for pts in inner for q in pts}
+            found = sorted({named_at[q] for q in ends if q in named_at})
+            if found:
+                names[key] = found[0]
+            else:
+                number = 1
+                while "%s_%d" % (new_name.upper().replace(" ", "_"), number) in used:
+                    number += 1
+                names[key] = "%s_%d" % (new_name.upper().replace(" ", "_"), number)
+            used.add(names[key])
+        cuts.append((a, b, end_in, end_out, cut, names[key]))
+    shared = sorted({c["name"] for c in crossings if c["kind"] == "shared local label"})
+    report = split_sheet(source_file, area, new_name, new_file, at=(_grid(x0), _grid(y0)))
+    src, dst = sheet(source_file), sheet(new_file)
+    for a, b, end_in, end_out, cut, name in cuts:
+        root, spans = src._tree()
+        wire = next(w for w in _children(root, "wire")
+                    if {_r((p[1], p[2])) for p in _children(_child(w, "pts"), "xy")} == {a, b})
+        src._cut([spans[id(wire)]])
+        if cut != end_out:
+            src.add_wire(end_out, cut)
+        src.add_label(name, cut, _angle_towards(cut, end_in), kind="global_label")
+        if cut != end_in:
+            dst.add_wire(cut, end_in)
+        dst.add_label(name, cut, _angle_towards(cut, end_out), kind="global_label")
+    for name in shared:
+        for page in (src, dst):
+            # Moved blocks keep the text as cut, without its leading tab.
+            page.text = _re.sub(r'\n(\t*)\(label %s(\s)' % _re.escape(_q(name)),
+                                lambda m: '\n%s(global_label %s%s(shape passive)%s' % (
+                                    m.group(1), _q(name), m.group(2), m.group(2)),
+                                page.text)
+    # The new page drawn from its top left, on the grid, on A3 when it fits.
+    dx, dy = _grid(25.4 - x0), _grid(25.4 - y0)
+    tree, spans = dst._tree()
+    cache_end = spans[id(_child(tree, "lib_symbols"))][1]
+    head, body = dst.text[:cache_end], dst.text[cache_end:]
+    body = _re.sub(r"\((at|xy|start|mid|end|center) ([-\d.]+) ([-\d.]+)",
+                   lambda m: "(%s %s %s" % (m.group(1), _r_text(float(m.group(2)) + dx), _r_text(float(m.group(3)) + dy)),
+                   body)
+    # A3 with FireFli's title block (180 x 53 mm, bottom right, 10 mm margins).
+    w, h = x1 - x0, y1 - y0
+    if (25.4 + w <= 410 and 25.4 + h <= 297 - 63) or (25.4 + w <= 420 - 190 and 25.4 + h <= 287):
+        head = _re.sub(r'\(paper "[^"]*"(?: [^)]*)?\)', '(paper "A3")', head, count=1)
+    # The source page's title block (its revision) on the new page too.
+    block = _re.search(r"\n\t\(title_block\n.*?\n\t\)", src.text, _re.S)
+    if block and "(title_block" not in head:
+        head = _re.sub(r'(\(paper "[^"]*"(?: [^)]*)?\))', lambda m: m.group(1) + block.group(0), head, count=1)
+    dst.text = head + body
+    dst.save()
+    src.save()
+    report.update(joined=sorted({name for *_, name in cuts}), shared_labels_made_global=shared, left=left)
+    return report
+
+
+def _r_text(value):
+    return ("%.4f" % value).rstrip("0").rstrip(".")
 
 
 def copy_layout(file, ref_map, area, offset, target_area=None):

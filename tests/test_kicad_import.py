@@ -337,7 +337,27 @@ for name in sheets():
 """)
             self.assertEqual(unfit.failure["code"], "change_unmet", unfit.failure)
             self.assertIn("fitted and not fitted as the client drew", str(unfit.failure))
+            # Nor power flags to quiet ERC: that is the fix stage (28 were added on P0026).
+            flagged = call("edit", work_copy_id=work, intent=[], symbols=["power:PWR_FLAG"], script="""
+s = sheet("CAN_Communication.kicad_sch")
+s.place_power("power:PWR_FLAG", s.symbol("U15")["pins"]["3"])
+s.save()
+""")
+            self.assertEqual(flagged.failure["code"], "change_unmet", flagged.failure)
+            self.assertIn("no power flags", str(flagged.failure))
             self.assertNotIn("fitted_not_as_drawn", _plain(call("check", work_copy_id=work).values))
+            # A question about parts shows them: KiCad's drawing of the sheet, a box on each part.
+            runtime.provider.render_folder = root / "renders"
+            asked = runtime.provider.schematic_section({"work_copy_id": work, "sheet": "CAN_Communication.kicad_sch",
+                                                        "refs": ["U12", "U14"]})
+            self.assertTrue(Path(asked["document"]).is_file())
+            page = asked["pages"][0]
+            self.assertEqual([box["label"] for box in page["boxes"]], ["U12", "U14"])
+            for box in page["boxes"]:
+                self.assertTrue(page["section"][0] <= box["at"][0] and box["at"][2] <= page["section"][2])
+            # Each box is the part's drawn outline: U14's body and pins are about 30 x 30 mm.
+            u14 = next(box["at"] for box in page["boxes"] if box["label"] == "U14")
+            self.assertGreater((u14[2] - u14[0]) * 25.4 / 72, 25)
             refused = call("approve_step", work_copy_id=work, work_copy_revision=found["work_copy_revision"],
                            step="schematic")
             self.assertEqual(refused.failure["code"], "library_first", refused.failure)

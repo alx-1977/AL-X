@@ -479,6 +479,12 @@
         x += boxes[i].width + gap;
       });
     }
+    // A question about parts: KiCad's drawing of that part of the sheet, the parts boxed,
+    // in the main area beside her words (Friedl, 4 Dec 2026).
+    if (display.schematic && !views.length) {
+      const sheetAsset = (n) => `/display-asset.png?id=${encodeURIComponent(id)}&version=${version}&n=${n}`;
+      reference(svg, display.schematic, sheetAsset, area.height - HEAD - 8);
+    }
     const link = $('reflink');
     link.hidden = !display.reference;
     if (display.reference) {

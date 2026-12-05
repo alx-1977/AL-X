@@ -82,6 +82,43 @@ class SchematicHelperTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         return {name: nodes for nodes, name in netlist_nets(netlist_model(output.read_text())).items()}
 
+    def test_a_section_moves_to_its_own_page_with_every_connection_kept(self):
+        """Friedl, 5 Dec 2026: refactor by moving circuit sections to new pages, as in Altium."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "t.kicad_sch").write_text(schematic().replace('(paper "A4")', '(paper "A4")\n\t(title_block\n\t\t(rev "1.B")\n\t)', 1))
+            Path(folder, "t.kicad_pro").write_text("{}")
+            # R1 wired to R2 across the section's edge, and R3 to R4 through a local label used
+            # on both sides.
+            self.run_script(folder, """
+s = sheet("t.kicad_sch")
+a, b = s.symbol("R1")["pins"]["1"], s.symbol("R2")["pins"]["1"]
+s.add_wire(a, (a[0], b[1]))
+s.add_wire((a[0], b[1]), b)
+c, d = s.symbol("R3")["pins"]["1"], s.symbol("R4")["pins"]["2"]
+s.add_wire(c, (c[0], c[1] - 2.54))
+s.add_label("LINK", (c[0], c[1] - 2.54))
+s.add_wire(d, (d[0] + 2.54, d[1]))
+s.add_label("LINK", (d[0] + 2.54, d[1]))
+s.save()
+""")
+            before = {frozenset(map(tuple, nodes)) for nodes in self.netlist(folder).values()}
+            region = [114.3, 88.9, 139.7, 111.76]
+            out = self.run_script(folder, """
+print(move_section("t.kicad_sch", %r, "Link", "link.kicad_sch"))
+""" % region)
+            self.assertIn("'references': ['R2']", out)
+            after = {frozenset(map(tuple, nodes)) for nodes in self.netlist(folder).values()}
+            self.assertEqual(after, before)
+            self.assertTrue(any({str(node[0]) for node in net} >= {"R1", "R2"} for net in after), after)
+            self.assertIn("LINK_1", out)  # the cut wire's net had no name: named after the page
+            page = Path(folder, "link.kicad_sch").read_text()
+            self.assertIn('(paper "A3")', page)
+            self.assertIn('(rev "1.B")', page)
+            self.assertIn("(global_label", page)
+            # Drawn from the page's top left.
+            self.assertIn('"R2"', page)
+            self.assertNotIn("(at 127 101.6", page)
+
     def test_an_import_is_put_in_firefli_format_without_changing_the_circuit(self):
         """Friedl, 5 Dec 2026: the client's frame off, FireFli title block and font, values shown."""
         def text(body, at, size=1.27):

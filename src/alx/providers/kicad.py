@@ -50,7 +50,7 @@ from alx.providers.kicad_copper import (
     SOLVER_GRID_M, GeometryJudgement, stackup, extract, geometry, fasthenry_input,
     solver_nonconverged, parse_impedance, wheeler,
 )
-from alx.providers.kicad_library_parts import FIELDS, is_firefli, is_library_id, part_name, ref_order
+from alx.providers.kicad_library_parts import FIELDS, is_firefli, is_library_id, is_power_ref, part_name, ref_order
 from alx.providers.kicad_swap import off_library_parts, out_of_bom_script
 
 # Every sheet of an import put in FireFli's format (Sheet.format_import), then its references and
@@ -426,6 +426,55 @@ class Node:
         if len(values) != 1:
             raise KiCadError('unsupported_project')
         return values[0]
+
+
+def part_outlines(sheet_source):
+    """Each placed part's drawn outline on a schematic sheet, (x0, y0, x1, y1) in mm: its cached
+    drawing (body and pin ends) turned and mirrored as KiCad places it; parts drawn in units
+    take the union of their units."""
+    number = r'([-\d.]+)'
+    drawings = {}
+    cache = re.search(r'\n\t\(lib_symbols\n(.*?)\n\t\)(?=\n)', sheet_source, re.S)
+    for name, body in re.findall(r'\n\t\t\(symbol "((?:[^"\\]|\\.)*)"\n(.*?)\n\t\t\)(?=\n|$)',
+                                 cache.group(1) if cache else '', re.S):
+        units = {}
+        for chunk in re.split(r'\n\t\t\t\(symbol "', body)[1:]:
+            unit = re.match(r'(?:[^"\\]|\\.)*_(\d+)_\d+"', chunk)
+            if not unit:
+                continue
+            points = [(float(x), float(y)) for x, y in re.findall(
+                r'\((?:start|end|xy|mid|center) %s %s\)' % (number, number), chunk)]
+            points += [(float(x), float(y)) for x, y in re.findall(r'\(pin \S+ \S+\s*\(at %s %s' % (number, number), chunk)]
+            units.setdefault(int(unit.group(1)), []).extend(points)
+        drawings[name.replace('\\"', '"')] = units
+    outlines = {}
+    for block in re.findall(r'\n\t\(symbol\n\t\t\(lib_(?:id|name) .*?\n\t\)(?=\n)', sheet_source, re.S):
+        ref = re.search(r'\(property "Reference" "([^"]+)"', block)
+        key = re.search(r'\(lib_name "([^"]+)"', block) or re.search(r'\(lib_id "([^"]+)"', block)
+        at = re.search(r'\n\t\t\(at %s %s %s\)' % (number, number, number), block)
+        if not ref or not key or not at or is_power_ref(ref.group(1)):
+            continue
+        mirror = re.search(r'\n\t\t\(mirror (\w)\)', block)
+        unit = re.search(r'\n\t\t\(unit (\d+)\)', block)
+        units = drawings.get(key.group(1)) or {}
+        local = units.get(0, []) + units.get(int(unit.group(1)) if unit else 1, [])
+        x0, y0, turn = float(at.group(1)), float(at.group(2)), math.radians(-float(at.group(3)))
+        placed = []
+        for lx, ly in local or [(0.0, 0.0)]:
+            sx, sy = lx, -ly
+            rx = sx * math.cos(turn) - sy * math.sin(turn)
+            ry = sx * math.sin(turn) + sy * math.cos(turn)
+            if mirror and mirror.group(1) == 'x':
+                ry = -ry
+            elif mirror and mirror.group(1) == 'y':
+                rx = -rx
+            placed.append((x0 + rx, y0 + ry))
+        box = (min(x for x, _ in placed) - 1.5, min(y for _, y in placed) - 1.5,
+               max(x for x, _ in placed) + 1.5, max(y for _, y in placed) + 1.5)
+        old = outlines.get(ref.group(1))
+        outlines[ref.group(1)] = box if old is None else (
+            min(old[0], box[0]), min(old[1], box[1]), max(old[2], box[2]), max(old[3], box[3]))
+    return outlines
 
 
 def sexpr(board_source):
@@ -1416,6 +1465,51 @@ class KiCadProvider:
         except SectionError as error:
             raise KiCadError(error.code, {'detail': error.detail}) from error
 
+    def schematic_section(self, arguments):
+        """Where named parts sit on one sheet of her copy, drawn by KiCad, for the screen: the
+        page as a PDF and the section around the parts, a box on each (Friedl, 4 Dec 2026: "she
+        needs to show me these type of questions"). Shaped as a reference page."""
+        refs = [ref for ref in arguments.get('refs') or () if isinstance(ref, str) and ref.strip()]
+        name = arguments.get('sheet')
+        if not refs or len(refs) > 8:
+            raise KiCadError('arguments_unusable', {'detail': 'refs names 1 to 8 parts on the sheet'})
+        root, meta = self._load(arguments.get('work_copy_id') or '')
+        if meta.get('library'):
+            raise KiCadError('arguments_unusable', {'detail': 'a library copy has no schematic'})
+        project = root / 'project'
+        sheet = project / str(name or '')
+        if (not isinstance(name, str) or Path(name).name != name or not name.endswith('.kicad_sch')
+                or not sheet.is_file()):
+            raise KiCadError('arguments_unusable', {'detail': 'sheet is one .kicad_sch file of the copy: %s' % ', '.join(
+                sorted(path.name for path in project.glob('*.kicad_sch')))})
+        boxes = {ref: box for ref, box in part_outlines(sheet.read_text()).items() if ref in refs}
+        missing = [ref for ref in refs if ref not in boxes]
+        if missing:
+            raise KiCadError('arguments_unusable', {'detail': 'not on %s: %s' % (name, ', '.join(missing))})
+        made = root / 'artifacts' / (uuid.uuid4().hex + '.pdf')
+        made.parent.mkdir(exist_ok=True)
+        self._export_pdf('schematic', sheet, made)
+        folder = self.render_folder / arguments['work_copy_id']
+        folder.mkdir(parents=True, exist_ok=True)
+        document = folder / ('question-%s-%s.pdf' % (self._revision(root)[:10], Path(name).stem))
+        shutil.move(str(made), document)
+        media = re.search(rb'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)', document.read_bytes())
+        page_w, page_h = (float(media.group(1)), float(media.group(2))) if media else (1190.55, 841.89)
+        point = 72 / 25.4
+        x0 = min(b[0] for b in boxes.values()) - 25
+        y0 = min(b[1] for b in boxes.values()) - 25
+        x1 = max(b[2] for b in boxes.values()) + 25
+        y1 = max(b[3] for b in boxes.values()) + 25
+        # Enough of the circuit around them to read it: at least 120 x 80 mm.
+        grow_x, grow_y = max(0.0, 120 - (x1 - x0)) / 2, max(0.0, 80 - (y1 - y0)) / 2
+        section = [max(0.0, (x0 - grow_x) * point), max(0.0, (y0 - grow_y) * point),
+                   min(page_w, (x1 + grow_x) * point), min(page_h, (y1 + grow_y) * point)]
+        return {'label': str(arguments.get('label') or Path(name).stem)[:40],
+                'sublabel': str(arguments.get('sublabel') or '')[:60], 'document': str(document),
+                'pages': [{'page': 1, 'section': section, 'boxes': [
+                    {'at': [b[0] * point, b[1] * point, b[2] * point, b[3] * point], 'label': ref,
+                     'tone': 'warn'} for ref, b in sorted(boxes.items(), key=lambda item: ref_order(item[0]))]}]}
+
     def datasheet_section(self, arguments):
         """One section of a datasheet page as a PNG, for the viewer (D-073).
 
@@ -2102,11 +2196,22 @@ class KiCadProvider:
                                     'it is a fix, made later only when Friedl or his client asks; put them back '
                                     'as drawn' % ', '.join('%s %s' % (ref, 'not fitted' if now[ref] else 'fitted')
                                                            for ref in moved[:30])]})
+                    if not library and meta.get('import') and any(name.endswith('.kicad_sch') for name in changed):
+                        # Clearing ERC with power flags is a fix, not an import (Friedl, 5 Dec 2026:
+                        # 28 flags added to P0026 were clutter).
+                        def flags(folder):
+                            return sum(path.read_text().count('(lib_id "power:PWR_FLAG")')
+                                       for path in folder.glob('*.kicad_sch'))
+                        if flags(project) > flags(snapshot):
+                            raise KiCadError('change_unmet', {'unmet': [
+                                'an import adds no power flags: clearing ERC is a fix, made later only when '
+                                'Friedl or his client asks; list the finding for his report instead']})
                     if not library and (changed or declared):
                         stage = 'edit_gate'
                         report.update(self._edit_gate(root, meta, snapshot, changed, model, postconditions,
                                                       sets, prior_drc, signatures, label_exceptions,
-                                                      orientation_exceptions, presentation=presentation is not None))
+                                                      orientation_exceptions, presentation=presentation is not None,
+                                                      renamed=any('nets_renamed' in item for item in declared)))
                         if (any(name.endswith(('.kicad_sch', '.kicad_pcb')) for name in changed)
                                 and 'intent' not in arguments):
                             report['unmet'].append('intent is required for a drawing edit; [] for unchanged connectivity')
@@ -2277,7 +2382,7 @@ class KiCadProvider:
         return found
 
     def _edit_gate(self, root, meta, snapshot, changed, model, postconditions, sets, prior_drc, drc,
-                   label_exceptions=(), orientation_exceptions=(), *, presentation=False):
+                   label_exceptions=(), orientation_exceptions=(), *, presentation=False, renamed=False):
         from alx.providers.kicad_index import board_index
         project, board = root / 'project', meta['board']
         sheets = [name for name in changed if name.endswith('.kicad_sch')]
@@ -2299,7 +2404,7 @@ class KiCadProvider:
         after = model
         if electrical:
             after = self._netlist(project, board, root / 'artifacts')
-            problems.extend(unmet(sch_items, design_state(model), design_state(after)))
+            problems.extend(unmet(sch_items, design_state(model), design_state(after), renamed=renamed))
             if presentation and model is not None and after is not None:
                 before_parts = {c['ref']: c for c in model['components']}
                 after_parts = {c['ref']: c for c in after['components']}

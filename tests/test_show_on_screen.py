@@ -425,6 +425,36 @@ class ScreenTruthTests(unittest.TestCase):
 class TwoViewTests(unittest.TestCase):
     """Friedl, 12 Nov: two views are headed Current and Amended; silk under pads."""
 
+    def test_a_question_shows_the_parts_on_the_schematic(self) -> None:
+        """Friedl, 4 Dec 2026: "she needs to show me these type of questions"."""
+        board, asked, pages = DisplayBoard(), [], []
+
+        def schematic(arguments):
+            asked.append(dict(arguments))
+            return {"label": "Main sheet", "sublabel": "", "document": "/store/q.pdf",
+                    "pages": [{"page": 1, "section": [0, 0, 400, 300],
+                               "boxes": [{"at": [100, 100, 140, 130], "label": "U14", "tone": "warn"}]}]}
+
+        def page(request):
+            pages.append(dict(request))
+            return b"png"
+        show = build_display_executors(board, lambda _: GEOMETRY, lambda: "c1", draw_wait_seconds=0.01,
+                                       read_page=page, read_schematic=schematic)[SHOW_ON_SCREEN]
+        question = {"title": "U12 or U14", "verdict": {"text": "Which CAN isolator is fitted?", "tone": "info"},
+                    "items": [{"title": "U14 not fitted", "detail": "its output joins U12's"}],
+                    "schematic": {"work_copy_id": "w1", "sheet": "main.kicad_sch", "refs": ["U14"]}}
+        result = show(question)
+        self.assertEqual(result.state, CapabilityResultState.SUCCEEDED, result.failure)
+        self.assertEqual(asked[0]["refs"], ["U14"])
+        self.assertEqual(pages[0]["document"], "/store/q.pdf")
+        shown = board.snapshot()["display"]["schematic"]
+        self.assertEqual(shown["pages"][0]["boxes"][0]["label"], "U14")
+        self.assertEqual(shown["pages"][0]["asset"], 0)
+        # Never beside board views, and never without the parts it is about.
+        self.assertEqual(show({**question, "views": display()["views"]}).failure["code"], "arguments_unusable")
+        self.assertEqual(show({**question, "schematic": {**question["schematic"], "refs": []}}).failure["code"],
+                         "arguments_unusable")
+
     def test_two_views_are_headed_current_and_amended(self) -> None:
         board = DisplayBoard()
         show = build_display_executors(board, lambda _: GEOMETRY, lambda: "c1",
