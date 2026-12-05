@@ -4996,16 +4996,10 @@ class KiCadProvider:
                     for entry in plan if entry['in_library']]
             holes = [ref for entry in plan if entry.get('not_a_part') == 'hole' for ref in entry['refs']]
             pads = [ref for entry in plan if entry.get('not_a_part') == 'test_pad' for ref in entry['refs']]
-            # A part drawn in several units is taken and swapped by her, unit by unit: one edit for
-            # every part would put one unit on the new symbol and leave the other (P0026: U2, an
-            # STM32 in two units on two symbols).
-            from alx.providers.kicad_swap import unit_counts
-            units = unit_counts(board_root / 'project')
-            left = [{'refs': entry['refs'], 'mpn': entry['mpn'], 'why': (
-                        'drawn in %d units: take it with parts [{refs, mpn}] and swap each unit with swap_part'
-                        % max(units.get(ref, 1) for ref in entry['refs']))}
-                    for entry in plan if entry['mpn'] and not entry['in_library']
-                    and any(units.get(ref, 1) > 1 for ref in entry['refs'])]
+            # A part drawn in several units is taken and swapped with the rest: each unit is swapped
+            # by its own id (5 Dec 2026: P0026's U2, an STM32 in two units, was held back because
+            # the swap reached only its first unit).
+            left = []
             held = {ref for entry in left for ref in entry['refs']}
             parts = (parts if isinstance(parts, list) else []) + [
                 {'refs': entry['refs'], 'library': entry['library']}

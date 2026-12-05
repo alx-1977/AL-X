@@ -427,8 +427,9 @@ s.save()
             self.assertIn("finished", everything, {k: str(v)[:1500] for k, v in everything.items()})
             self.assertNotIn("stopped", everything["finished"], everything["finished"])
             self.assertGreaterEqual(len(everything["finished"]["swapped"]), 75)
-            # The STM32 is drawn in two units: left for her, unit by unit.
-            self.assertIn("U2", [ref for item in everything["left"] for ref in item["refs"]])
+            # The STM32 is drawn in two units: both are swapped with the rest, none left for her.
+            self.assertFalse(everything["left"], everything["left"])
+            self.assertIn("U2", everything["finished"]["swapped"])
             # Test points valued by their rail are not part numbers (rerun: four TP parts made).
             self.assertFalse([item for item in everything["taken"] if item["part"].endswith((":3V3", ":12V"))])
             named = [entry for entry in plan if entry["mpn"] and not entry["in_library"]]

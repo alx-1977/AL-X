@@ -1648,20 +1648,24 @@ class Sheet:
             counts["bus_entry"] = len(loose)
         return counts
 
-    def swap_symbol(self, ref, lib_id, value=None, footprint=None, at=None, rotation=None):
+    def swap_symbol(self, ref, lib_id, value=None, footprint=None, at=None, rotation=None, uuid=None):
         """Change a symbol to another library symbol (named in the edit's symbols), in its place.
 
         Keeps its reference, fields and instances. Returns the old pin points
-        that no new pin now lands on, to wire or tidy.
+        that no new pin now lands on, to wire or tidy. uuid picks one unit of a part drawn in
+        several (symbols() gives each its uuid); otherwise the first with that reference.
         """
         if footprint and "/" in footprint and ":" not in footprint:
             footprint = footprint.replace("/", ":", 1)
         if lib_id not in _LIBRARY_SYMBOLS and lib_id not in self._libs(self._view()[0]):
             raise KeyError("name %s in the edit's symbols so the tool copies it in" % lib_id)
-        before = self.symbol(ref)["pins"]
+        def mine(item):
+            return item["uuid"] == uuid if uuid else True
+        before = next(item for item in self.symbols(only=ref) if mine(item))["pins"]
         self._ensure_lib(lib_id)
         root, spans = self._view()
-        symbol = [s for s in _children(root, "symbol") if self._ref(s) == ref][0]
+        symbol = [s for s in _children(root, "symbol") if self._ref(s) == ref
+                  and (not uuid or (_child(s, "uuid") and _unq(_child(s, "uuid")[1]) == uuid))][0]
         start, end = spans[id(symbol)]
         block = self.text[start:end]
         block = block.replace('(lib_id %s)' % _child(symbol, "lib_id")[1], '(lib_id %s)' % _q(lib_id), 1)
@@ -1717,7 +1721,7 @@ class Sheet:
         where = where if where >= 0 else block.rfind(")")
         block = block[:where] + pins + block[where:]
         self.text = self.text[:start] + block + self.text[end:]
-        after = set(self.symbol(ref)["pins"].values())
+        after = set(next(item for item in self.symbols(only=ref) if mine(item))["pins"].values())
         return sorted(set(before.values()) - after)
 
     def format_import(self, font="Roboto",

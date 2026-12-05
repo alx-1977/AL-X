@@ -190,9 +190,12 @@ for name in sheets():
     s = sheet(name)
     here = [item for item in s.symbols() if item["ref"] in parts and item["lib_id"] != parts[item["ref"]]]
     for item in here:
+        # Each unit of a part drawn in several by its own id (P0026: U2's second unit was left).
+        def unit_now():
+            return next(x for x in s.symbols(only=item["ref"]) if x["uuid"] == item["uuid"])
         before = item["pins"]
-        s.swap_symbol(item["ref"], parts[item["ref"]])
-        after = s.symbol(item["ref"])["pins"]
+        s.swap_symbol(item["ref"], parts[item["ref"]], uuid=item["uuid"] or None)
+        after = unit_now()["pins"]
         if len(before) == 2 and set(before) == set(after):
             # A two-pin part sits centred between the old pin ends (convert/schswap.py, P0005): a
             # shorter part's joining wires then run inside the old span, never onto a wire beyond
@@ -201,15 +204,17 @@ for name in sheets():
             new_mid = [sum(p[i] for p in after.values()) / 2 for i in (0, 1)]
             shift = (round(old_mid[0] - new_mid[0], 4), round(old_mid[1] - new_mid[1], 4))
             if shift != (0.0, 0.0):
-                x, y = s.symbol(item["ref"])["at"]
-                s.swap_symbol(item["ref"], parts[item["ref"]], at=(x + shift[0], y + shift[1]))
-                after = s.symbol(item["ref"])["pins"]
+                x, y = unit_now()["at"]
+                s.swap_symbol(item["ref"], parts[item["ref"]], at=(x + shift[0], y + shift[1]),
+                              uuid=item["uuid"] or None)
+                after = unit_now()["pins"]
         for number, old in before.items():
             new = after.get(number)
             if new is not None and tuple(new) != tuple(old):
                 s.add_wire(tuple(old), tuple(new))
                 joined.append("%%s.%%s" %% (item["ref"], number))
-        done.append(item["ref"])
+        if item["ref"] not in done:
+            done.append(item["ref"])
     if here:
         # A new part's value is another length: its text placed again, clear of the rest.
         s.tidy_all_fields(sorted({item["ref"] for item in here}))
