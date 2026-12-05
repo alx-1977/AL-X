@@ -1164,10 +1164,119 @@ class Sheet:
         Upright parts get them to the right, reference above value; parts lying
         down get them above and below, centred.
         """
-        symbol, lib, spans = self._placed_symbol(ref)
+        self.tidy_all_fields([ref])
+
+    def tidy_all_fields(self, refs=None):
+        """tidy_fields for many parts at once, the sheet read once (5 Dec 2026: an imported sheet of
+        150 parts, one at a time, ran out of time). refs: every part on the sheet when None. Each
+        part's text is placed clear of what is already there, then counts as there for the next."""
+        root_now, spans_now = self._view()
+        libs_now = self._libs(root_now)
+        symbols_now = _children(root_now, "symbol")
+        if refs is None:
+            refs = sorted({self._ref(item) for item in symbols_now if not self._ref(item).startswith("#")})
+        for ref in refs:
+            if not any(self._ref(item) == ref for item in symbols_now):
+                raise self._missing(ref)
+        segments = [(a, b) for pts in self.wires() for a, b in zip(pts, pts[1:])]
+        label_boxes = []
+        for item in self.labels():
+            (lx, ly), w = item["at"], 1.27 * len(item["name"]) + 2.5
+            angle = 0
+            for node in root_now:
+                if _head(node) in ("label", "global_label", "hierarchical_label") and \
+                        _r(_child(node, "at")[1:3]) == item["at"]:
+                    at_node = _child(node, "at")
+                    angle = float(at_node[3]) if len(at_node) > 3 else 0
+            if angle == 180:
+                label_boxes.append((lx - w, ly - 1.2, lx, ly + 1.2))
+            elif angle == 90:
+                label_boxes.append((lx - 1.2, ly - w, lx + 1.2, ly))
+            elif angle == 270:
+                label_boxes.append((lx - 1.2, ly, lx + 1.2, ly + w))
+            else:
+                label_boxes.append((lx, ly - 1.2, lx + w, ly + 1.2))
+        bodies = self._scene()["parts"]
+        # Per symbol (by its place in the sheet): its pins, and its visible text as boxes.
+        pins_of, text_of, power_boxes = {}, {}, []
+        for index, other in enumerate(symbols_now):
+            name = self._ref(other)
+            pins_of[index] = set(self._symbol_pins(other, libs_now).values())
+            if name.startswith("#"):
+                ox, oy = _r(_child(other, "at")[1:3])
+                power_boxes.append((ox - 2.2, oy - 2.2, ox + 2.2, oy + 2.2))
+                # And its name where it is drawn (an imported GND's is 6.35 mm below it).
+                for prop in _children(other, "property"):
+                    pat = _child(prop, "at")
+                    if _unq(prop[1]) == "Value" and pat is not None and "hide yes" not in str(prop):
+                        vx, vy = float(pat[1]), float(pat[2])
+                        half = (0.9 * 1.27 * len(_unq(prop[2])) + 0.5) / 2
+                        power_boxes.append((vx - half, vy - 1.0, vx + half, vy + 1.0))
+                continue
+            # Other parts' visible reference and value text (16 Nov: C44 and C45 overlapped).
+            turned_other = (float(_child(other, "at")[3]) if len(_child(other, "at")) > 3 else 0.0) % 180
+            boxes_here = []
+            for prop in _children(other, "property"):
+                if _unq(prop[1]) not in ("Reference", "Value") or "hide yes" in str(prop):
+                    continue
+                pat = _child(prop, "at")
+                if pat is None:
+                    continue
+                px, py = float(pat[1]), float(pat[2])
+                pw = 0.9 * 1.27 * len(_unq(prop[2])) + 0.5
+                angle = ((float(pat[3]) if len(pat) > 3 else 0.0) + turned_other) % 180
+                text = str(prop)
+                if angle == 90:
+                    boxes_here.append((px - 1.0, py - pw / 2, px + 1.0, py + pw / 2))
+                elif "justify left" in text:
+                    boxes_here.append((px, py - 1.0, px + pw, py + 1.0))
+                elif "justify right" in text:
+                    boxes_here.append((px - pw, py - 1.0, px, py + 1.0))
+                else:
+                    boxes_here.append((px - pw / 2, py - 1.0, px + pw / 2, py + 1.0))
+            text_of[index] = boxes_here
+        placements = {}
+        for ref in refs:
+            index = next(i for i, item in enumerate(symbols_now) if self._ref(item) == ref)
+            symbol = symbols_now[index]
+            lib = libs_now.get(_drawing_key(symbol))
+            spots, chosen_boxes = self._field_spots(symbol, lib, ref, index, segments, label_boxes, bodies,
+                                                    pins_of, text_of, power_boxes)
+            placements[index] = spots
+            text_of[index] = chosen_boxes
+        # Written in one pass, last symbol first so the earlier spans stay right.
+        for index in sorted(placements, reverse=True):
+            symbol = symbols_now[index]
+            at = _child(symbol, "at")
+            start, end = spans_now[id(symbol)]
+            block = self.text[start:end]
+            for name, (x, y, justify) in placements[index].items():
+                match = _re.search(r'\(property "%s" ' % name, block)
+                if not match:
+                    continue
+                depth, cut = 0, match.start()
+                for cut in range(match.start(), len(block)):
+                    depth += {"(": 1, ")": -1}.get(block[cut], 0)
+                    if depth == 0:
+                        break
+                prop = block[match.start():cut + 1]
+                # KiCad turns a field with its part: on a part turned 90 or 270 the field's own
+                # angle is 90 for the text to read across (16 Nov: it ran down the wires).
+                turned = (float(at[3]) if len(at) > 3 else 0.0) % 180
+                prop = _re.sub(r'\(at [-\d.]+ [-\d.]+(?: [-\d.]+)?\)',
+                               "(at %g %g %g)" % (round(x, 2), round(y, 2), turned), prop, count=1)
+                prop = _re.sub(r'\s*\(justify [^)]*\)', "", prop)
+                if justify and "(effects" in prop:
+                    prop = prop.replace("(effects", "(effects (justify %s)" % justify, 1)
+                block = block[:match.start()] + prop + block[cut + 1:]
+            self.text = self.text[:start] + block + self.text[end:]
+
+    def _field_spots(self, symbol, lib, ref, index, segments, label_boxes, bodies, pins_of, text_of,
+                     power_boxes):
+        """Where one part's reference and value go, and the boxes they then take."""
         at, mirror = _child(symbol, "at"), _child(symbol, "mirror")
         outline = []
-        for part in _children(lib, "symbol"):
+        for part in _children(lib, "symbol") if lib is not None else ():
             outline += _lib_outline(part) + list(_lib_pins(part).values())
         placed = [_placed(at, mirror[1] if mirror else None, x, y) for x, y in outline] or [_r(at[1:3])]
         left, right = min(p[0] for p in placed), max(p[0] for p in placed)
@@ -1207,70 +1316,17 @@ class Sheet:
             options.append({"Reference": (cx, top - 1.27 - 2.54 * k, ""), "Value": (cx, top - 1.27 * k, "")})
             options.append({"Reference": (cx, bottom + 2.54 * k, ""), "Value": (cx, bottom + 2.54 * k + 2.54, "")})
         # The place where the text lands on the least: wiring, ports, labels, other parts'
-        # pins (16 Nov: sideways GND ports sat on a switch's reference and value).
-        root_now, _ = self._tree()
-        libs_now = self._libs(root_now)
-        own = set(self._symbol_pins(symbol, libs_now).values())
-        segments = [(a, b) for pts in self.wires() for a, b in zip(pts, pts[1:])]
-        boxes = []
-        for item in self.labels():
-            (lx, ly), w = item["at"], 1.27 * len(item["name"]) + 2.5
-            angle = 0
-            for node in root_now:
-                if _head(node) in ("label", "global_label", "hierarchical_label") and \
-                        _r(_child(node, "at")[1:3]) == item["at"]:
-                    at_node = _child(node, "at")
-                    angle = float(at_node[3]) if len(at_node) > 3 else 0
-            if angle == 180:
-                boxes.append((lx - w, ly - 1.2, lx, ly + 1.2))
-            elif angle == 90:
-                boxes.append((lx - 1.2, ly - w, lx + 1.2, ly))
-            elif angle == 270:
-                boxes.append((lx - 1.2, ly, lx + 1.2, ly + w))
-            else:
-                boxes.append((lx, ly - 1.2, lx + w, ly + 1.2))
-        # Other parts' bodies (16 Nov: C45's reference sat on C44, 5 mm above it).
-        boxes += [body for name, body in self._scene()["parts"] if name != ref]
-        mine = _unq(_child(symbol, "uuid")[1]) if _child(symbol, "uuid") else None
-        for other in _children(root_now, "symbol"):
-            # Its own text and pins are not in its way (a fresh parse: compared by uuid).
-            if (mine and _child(other, "uuid") and _unq(_child(other, "uuid")[1]) == mine) or \
-                    (not mine and self._ref(other) == ref):
+        # pins (16 Nov: sideways GND ports sat on a switch's reference and value), other parts'
+        # bodies (16 Nov: C45's reference sat on C44, 5 mm above it) and their text.
+        own = pins_of[index]
+        boxes = list(label_boxes) + [body for name, body in bodies if name != ref] + list(power_boxes)
+        for other, points in pins_of.items():
+            if other == index:
                 continue
-            for px, py in self._symbol_pins(other, libs_now).values():
-                if (px, py) not in own:
-                    boxes.append((px - 0.3, py - 0.3, px + 0.3, py + 0.3))
-            if self._ref(other).startswith("#"):
-                ox, oy = _r(_child(other, "at")[1:3])
-                boxes.append((ox - 2.2, oy - 2.2, ox + 2.2, oy + 2.2))
-                # And its name where it is drawn (an imported GND's is 6.35 mm below it).
-                for prop in _children(other, "property"):
-                    pat = _child(prop, "at")
-                    if _unq(prop[1]) == "Value" and pat is not None and "hide yes" not in str(prop):
-                        vx, vy = float(pat[1]), float(pat[2])
-                        half = (0.9 * 1.27 * len(_unq(prop[2])) + 0.5) / 2
-                        boxes.append((vx - half, vy - 1.0, vx + half, vy + 1.0))
-                continue
-            # Other parts' visible reference and value text (16 Nov: C44 and C45 overlapped).
-            turned_other = (float(_child(other, "at")[3]) if len(_child(other, "at")) > 3 else 0.0) % 180
-            for prop in _children(other, "property"):
-                if _unq(prop[1]) not in ("Reference", "Value") or "hide yes" in str(prop):
-                    continue
-                pat = _child(prop, "at")
-                if pat is None:
-                    continue
-                px, py = float(pat[1]), float(pat[2])
-                pw = 0.9 * 1.27 * len(_unq(prop[2])) + 0.5
-                angle = ((float(pat[3]) if len(pat) > 3 else 0.0) + turned_other) % 180
-                text = str(prop)
-                if angle == 90:
-                    boxes.append((px - 1.0, py - pw / 2, px + 1.0, py + pw / 2))
-                elif "justify left" in text:
-                    boxes.append((px, py - 1.0, px + pw, py + 1.0))
-                elif "justify right" in text:
-                    boxes.append((px - pw, py - 1.0, px, py + 1.0))
-                else:
-                    boxes.append((px - pw / 2, py - 1.0, px + pw / 2, py + 1.0))
+            boxes += [(px - 0.3, py - 0.3, px + 0.3, py + 0.3) for px, py in points if (px, py) not in own]
+        for other, texts in text_of.items():
+            if other != index:
+                boxes += texts
 
         def box(name, x, y, justify):
             w = width(name)
@@ -1291,32 +1347,13 @@ class Sheet:
                              and max(ay, by) >= y0 - 0.5 and min(ay, by) <= y1 + 0.5)
             return count
         # Fewest things touched; among equals, the order above, then the nearest.
-        scored = [(hits(option), index if index < 9 else 9 + abs(option["Value"][0] - cx) + abs(option["Value"][1] - cy),
-                   index) for index, option in enumerate(options)]
+        scored = [(hits(option), index_ if index_ < 9 else 9 + abs(option["Value"][0] - cx) + abs(option["Value"][1] - cy),
+                   index_) for index_, option in enumerate(options)]
         spots = options[min(scored)[2]]
-        symbol, lib, spans = self._placed_symbol(ref)
-        start, end = spans[id(symbol)]
-        block = self.text[start:end]
-        for name, (x, y, justify) in spots.items():
-            match = _re.search(r'\(property "%s" ' % name, block)
-            if not match:
-                continue
-            depth, index = 0, match.start()
-            for index in range(match.start(), len(block)):
-                depth += {"(": 1, ")": -1}.get(block[index], 0)
-                if depth == 0:
-                    break
-            prop = block[match.start():index + 1]
-            # KiCad turns a field with its part: on a part turned 90 or 270 the field's own
-            # angle is 90 for the text to read across (16 Nov: it ran down the wires).
-            turned = (float(at[3]) if len(at) > 3 else 0.0) % 180
-            prop = _re.sub(r'\(at [-\d.]+ [-\d.]+(?: [-\d.]+)?\)',
-                           "(at %g %g %g)" % (round(x, 2), round(y, 2), turned), prop, count=1)
-            prop = _re.sub(r'\s*\(justify [^)]*\)', "", prop)
-            if justify and "(effects" in prop:
-                prop = prop.replace("(effects", "(effects (justify %s)" % justify, 1)
-            block = block[:match.start()] + prop + block[index + 1:]
-        self.text = self.text[:start] + block + self.text[end:]
+        hidden = {_unq(p[1]) for p in _children(symbol, "property") if "hide yes" in str(p)}
+        taken = [box(name, x, y, justify) for name, (x, y, justify) in spots.items()
+                 if name in props and name not in hidden]
+        return spots, taken
 
     def symbol(self, ref):
         """One symbol by reference, as symbols() gives it."""
@@ -1682,6 +1719,123 @@ class Sheet:
         self.text = self.text[:start] + block + self.text[end:]
         after = set(self.symbol(ref)["pins"].values())
         return sorted(set(before.values()) - after)
+
+    def format_import(self, font="Roboto",
+                      layout="${FIREFLI_KICAD_LIB}/templates/ALX-Precision-A3.kicad_wks"):
+        """An imported sheet put in FireFli's format, changing no connection (Friedl, 5 Dec 2026):
+        the client's own frame and title block, drawn as lines and text along the page edges and
+        in the bottom-right corner, come off and what they said goes into the KiCad title block;
+        every text in the FireFli font; every part's value shown, as the import showed it (an
+        Altium value shown through its own field, ALTIUM_VALUE, becomes the value); the project
+        takes FireFli's title block template, by path, so a change to it reaches every project;
+        a page smaller than A3 becomes A3. Returns what came off; under_title_block lists the
+        parts the block covers. Then tidy_fields each part."""
+        paper = _child(self._tree()[0], "paper")
+        size = _paper_size([_unq(item) for item in paper[1:]]) if paper else None
+        if not size:
+            raise ValueError("this sheet has no paper size")
+        width, height = size
+        cache = _re.search(r"\n\t\(lib_symbols\n.*?\n\t\)(?=\n)", self.text, _re.S)
+        head, body = (self.text[:cache.end()], self.text[cache.end():]) if cache else ("", self.text)
+
+        # The client's title block: where its template fields (${TITLE}, ${DOC_NO_BOM}) are, or
+        # else the bottom-right corner.
+        fields_at = [(float(x), float(y)) for x, y in _re.findall(
+            r'\n\t\(text "\$\{[^}"]+\}"\n\t\t\(exclude_from_sim \w+\)\n\t\t\(at ([-\d.]+) ([-\d.]+)', body)]
+        # Only the bottom-right quarter holds a title block; a field elsewhere is not one.
+        fields_at = [(x, y) for x, y in fields_at if x > width / 2 and y > height * 0.75]
+        if len(fields_at) >= 3:
+            box = (min(x for x, _ in fields_at) - 30, min(y for _, y in fields_at) - 12, width + 1, height + 1)
+        else:
+            box = (width - 115, height - 35, width + 1, height + 1)
+
+        def framed(points):
+            # Along the page edges, or in the client's title block.
+            edge = all(x < 8 or x > width - 8 or y < 17 or y > height - 8 for x, y in points)
+            corner = all(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in points)
+            return edge or corner
+        removed = []
+
+        def frame_item(match):
+            item = match.group(0)
+            points = [(float(x), float(y)) for x, y in _re.findall(r"\((?:xy|at) ([-\d.]+) ([-\d.]+)", item)[:40]]
+            if points and framed(points):
+                said = _re.match(r"\n\t\(text \"((?:[^\"\\]|\\.)*)\"", item)
+                if said and said.group(1).strip():
+                    removed.append(said.group(1).strip())
+                return ""
+            return item
+        body = _re.sub(r"\n\t\((?:text |polyline\n|image\n).*?\n\t\)(?=\n)", frame_item, body, flags=_re.S)
+        # The client's revision goes in FireFli's block. Its other words are returned for his
+        # report: FireFli's comment lines each mean one thing (project, drawn, checked...).
+        revision = next((t for t in removed if _re.fullmatch(r"\d+(?:\.\w+)?", t) and "." in t), None)
+        block = _re.search(r"\n\t\(title_block\n.*?\n\t\)", body, _re.S)
+        fields = ["\t\t(rev %s)" % _q(revision)] if revision else []
+        if fields:
+            old = block.group(0) if block else ""
+            kept = [line for line in old.split("\n")[2:-1]
+                    if not line.strip().startswith("(rev")] if old else []
+            new = "\n\t(title_block\n" + "\n".join(kept + fields) + "\n\t)"
+            if block:
+                body = body.replace(old, new, 1)
+            else:
+                # No title block yet: it goes after the paper size, which is before the cache.
+                at = _re.search(r"\n\t\(paper [^\n]*\)", head)
+                if at:
+                    head = head[:at.end()] + new + head[at.end():]
+                else:
+                    at = _re.search(r"\n\t\(paper [^\n]*\)", body)
+                    body = body[:at.end()] + new + body[at.end():] if at else body
+        # Every text in the FireFli font, outside the library cache.
+        body = _re.sub(r"\(font\n(\s*)(?!\(face)", lambda m: "(font\n%s(face %s)\n%s" % (m.group(1), _q(font), m.group(1)), body)
+        body = _re.sub(r"\(font \((?!face)", "(font (face %s) (" % _q(font), body)
+        self.text = head + body
+        # Every part's value shown, as the import showed it.
+        root, spans = self._view()
+        for symbol in reversed(_children(root, "symbol")):
+            ref = self._ref(symbol)
+            if not ref or ref.startswith("#"):
+                continue
+            start, end = spans[id(symbol)]
+            part = self.text[start:end]
+            props = {_unq(p[1]): _unq(p[2]) for p in _children(symbol, "property")}
+            value = props.get("Value", "")
+            named = _re.fullmatch(r"\$\{(\w+)\}", value)
+            if named and props.get(named.group(1)):
+                part = _re.sub(r'\(property "Value" "(?:[^"\\]|\\.)*"', lambda m: '(property "Value" %s' % _q(props[named.group(1)]), part, count=1)
+                part = _re.sub(r'\n\t\t\(property "%s" .*?\n\t\t\)' % _re.escape(named.group(1)), "", part, count=1, flags=_re.S)
+            # The client's other fields shown on the sheet (a 16v rating) are kept in the part,
+            # not drawn: only the reference and value are.
+            def hide_extra(match):
+                field = match.group(0)
+                if _re.match(r'\n\t\t\(property "(?:Reference|Value)"', field) or "(hide yes)" in field:
+                    return field
+                return field.replace("\n\t\t\t(at ", "\n\t\t\t(hide yes)\n\t\t\t(at ", 1) \
+                    if "\n\t\t\t(at " in field else field
+            part = _re.sub(r'\n\t\t\(property "(?:[^"\\]|\\.)*" .*?\n\t\t\)', hide_extra, part, flags=_re.S)
+            shown = _re.search(r'\(property "Value" .*?\n\t\t\)', part, _re.S)
+            if shown:
+                part = (part[:shown.start()] + _re.sub(r"\n\s*\(hide yes\)", "", shown.group(0), count=1)
+                        + part[shown.end():])
+            self.text = self.text[:start] + part + self.text[end:]
+        # His standard page is A3 landscape (SCHEMATIC_STANDARD.md). A smaller page grows to it:
+        # its drawing stays top left, clear of the title block. A bigger one keeps its size.
+        if width <= 297 and height <= 297 and width * height < 420 * 297:
+            self.text = _re.sub(r'\(paper "[^"]*"(?: [^)]*)?\)', '(paper "A3")', self.text, count=1)
+            width, height = 420.0, 297.0
+        # Parts under FireFli's title block (180 x 53 mm inside the 10 mm margin, bottom right):
+        # listed for the layout, never moved here.
+        left, top = width - 10 - 180, height - 10 - 53
+        self.under_title_block = sorted({ref for ref, box in self._scene()["parts"]
+                                         if box[2] > left and box[3] > top})
+        path = _os.path.splitext(BOARD_PATH)[0] + ".kicad_pro"
+        if layout and _os.path.isfile(path):
+            with open(path) as handle:
+                settings = _json.load(handle)
+            settings.setdefault("schematic", {})["page_layout_descr_file"] = layout
+            with open(path, "w") as handle:
+                handle.write(_json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+        return removed
 
     def leave_out_of_bom(self, ref):
         """Mark a symbol as not a part: out of the BOM and the placement file, kept on the sheet and

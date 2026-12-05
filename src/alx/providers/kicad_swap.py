@@ -211,6 +211,8 @@ for name in sheets():
                 joined.append("%%s.%%s" %% (item["ref"], number))
         done.append(item["ref"])
     if here:
+        # A new part's value is another length: its text placed again, clear of the rest.
+        s.tidy_all_fields(sorted({item["ref"] for item in here}))
         s.save()
 print(json.dumps({"swapped": done, "joined": joined}))
 ''' % (dict(sorted(parts.items())),)

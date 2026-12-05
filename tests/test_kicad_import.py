@@ -319,12 +319,32 @@ class P0026Replay(unittest.TestCase):
             swaps = [{"refs": s["refs"], "part": s["part"]} for s in found["import"]["passives"]["swaps"]]
             self.assertGreaterEqual(sum(len(s["refs"]) for s in swaps), 140)  # on the committed library
             self.assertEqual(len(found["import"]["option_parts"]), 37)
+            # The import is put in FireFli's format on the way in (Friedl, 5 Dec 2026).
+            self.assertTrue(found["formatted"]["done"], found["formatted"])
+            # Parts FireFli's title block covers are listed for the layout stage, never moved here.
+            self.assertIn("U5", found["formatted"]["under_title_block"]["BMMC_V3.5 updated.kicad_sch"])
+            # An import keeps fitted and not fitted as the client drew them: marking U15 not
+            # fitted is refused (on P0026 she marked 34, and JLC had fitted 22 of them).
+            unfit = call("edit", work_copy_id=work, intent=[], script="""
+for name in sheets():
+    s = sheet(name)
+    root, spans = s._view()
+    for symbol in _children(root, "symbol"):
+        if s._ref(symbol) == "U15":
+            a, b = spans[id(symbol)]
+            s.text = s.text[:a] + s.text[a:b].replace("(dnp no)", "(dnp yes)", 1) + s.text[b:]
+            s.save()
+""")
+            self.assertEqual(unfit.failure["code"], "change_unmet", unfit.failure)
+            self.assertIn("fitted and not fitted as the client drew", str(unfit.failure))
+            self.assertNotIn("fitted_not_as_drawn", _plain(call("check", work_copy_id=work).values))
             refused = call("approve_step", work_copy_id=work, work_copy_revision=found["work_copy_revision"],
                            step="schematic")
             self.assertEqual(refused.failure["code"], "library_first", refused.failure)
             swapped = call("swap_part", work_copy_id=work, swaps=swaps)
             self.assertEqual(swapped.state, CapabilityResultState.SUCCEEDED, swapped.failure)
-            self.assertEqual(_plain(swapped.values)["change_report"]["compared_to_original"]["new"], 0)
+            self.assertEqual(_plain(swapped.values)["change_report"]["compared_to_original"]["new"], 0,
+                             _plain(swapped.values)["change_report"]["compared_to_original"])
             checked = _plain(call("check", work_copy_id=work).values)
             self.assertEqual(checked["library"]["off_library_count"], 275 - sum(len(s["refs"]) for s in swaps))
             library = _plain(call("copy_library").values)["work_copy_id"]
@@ -384,6 +404,7 @@ class P0026Replay(unittest.TestCase):
             fresh = _plain(call("copy_library").values)["work_copy_id"]
             everything = _plain(call("take_import_parts", work_copy_id=work, library_copy_id=fresh,
                                       all_parts=True).values)
+            self.assertIn("finished", everything, {k: str(v)[:1500] for k, v in everything.items()})
             self.assertNotIn("stopped", everything["finished"], everything["finished"])
             self.assertGreaterEqual(len(everything["finished"]["swapped"]), 75)
             # The STM32 is drawn in two units: left for her, unit by unit.

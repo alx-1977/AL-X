@@ -53,6 +53,17 @@ from alx.providers.kicad_copper import (
 from alx.providers.kicad_library_parts import FIELDS, is_firefli, is_library_id, part_name, ref_order
 from alx.providers.kicad_swap import off_library_parts, out_of_bom_script
 
+# Every sheet of an import put in FireFli's format (Sheet.format_import), then its references and
+# values placed clear (Sheet.tidy_all_fields).
+FORMAT_IMPORT_SCRIPT = (
+    'for name in sheets():\n'
+    '    s = sheet(name)\n'
+    '    s.format_import()\n'
+    '    s.tidy_all_fields()\n'
+    '    s.save()\n'
+    '    if s.under_title_block:\n'
+    '        print("UNDER_TITLE_BLOCK " + _json.dumps([name, s.under_title_block]))\n')
+
 # The fields a change order shows beside a library part: its maker, part number and LCSC number.
 EXTRA_FIELDS = FIELDS[5:]
 
@@ -2076,6 +2087,21 @@ class KiCadProvider:
                               'orientation_exceptions': orientation_exceptions}
                     if library and (declared or any(n.endswith(('.kicad_pcb', '.kicad_sch')) for n in changed)):
                         raise KiCadError('arguments_unusable', {'detail': 'check a board work copy to edit drawings'})
+                    if not library and meta.get('import') and any(name.endswith('.kicad_sch') for name in changed):
+                        # An import keeps the client's circuit as drawn, fitted or not included
+                        # (Friedl, 5 Dec 2026: 34 parts marked not fitted from an Altium variant, 22 of
+                        # which JLC had fitted). Putting one back as drawn is always allowed.
+                        source = self._import_fitted(meta)
+                        if source is not None:
+                            was = self._fitted_changes(snapshot, source)
+                            now = self._fitted_changes(project, source)
+                            moved = sorted((ref for ref in now if was.get(ref) != now[ref]), key=ref_order)
+                            if moved:
+                                raise KiCadError('change_unmet', {'unmet': [
+                                    'an import keeps fitted and not fitted as the client drew it: %s. Changing '
+                                    'it is a fix, made later only when Friedl or his client asks; put them back '
+                                    'as drawn' % ', '.join('%s %s' % (ref, 'not fitted' if now[ref] else 'fitted')
+                                                           for ref in moved[:30])]})
                     if not library and (changed or declared):
                         stage = 'edit_gate'
                         report.update(self._edit_gate(root, meta, snapshot, changed, model, postconditions,
@@ -2337,6 +2363,10 @@ class KiCadProvider:
             if electrical:
                 report['erc'] = erc
             gate['erc'] = self._new_findings(before_erc, after_erc, models=(model, after))
+            if meta.get('import'):
+                gate['erc'], client = self._client_conflicts(snapshot, project, gate['erc'])
+                if client:
+                    gate['client_design'] = client
         if board in changed or board_items:
             old_index = board_index((snapshot / board).read_text())
             new_index = board_index((project / board).read_text())
@@ -2358,6 +2388,27 @@ class KiCadProvider:
                             for f in gate[checker] if f['severity'] == 'error'
                             and not (checker == 'drc' and unrouted_ok and f['type'] == 'unconnected_items'))
         return report
+
+    @staticmethod
+    def _client_conflicts(snapshot, project, findings):
+        """On an import, two pins in conflict where this edit gave one of the parts its library
+        symbol: the client's circuit seen through the right pin types, for his report, never a
+        reason to refuse the swap (5 Dec 2026: P0026's U8/U9 and U12/U14 stopped the intake).
+        Returns (blocking, for_report)."""
+        from alx.providers.kicad_swap import placed_parts
+        if not any(f.get('type') == 'pin_to_pin' for f in findings):
+            return findings, []
+        try:
+            was, now = placed_parts(snapshot), placed_parts(project)
+        except (OSError, ValueError):
+            return findings, []
+        swapped = {ref for ref, part in now.items() if ref in was and was[ref]['lib_id'] != part['lib_id']}
+
+        def refs(finding):
+            return {m.group(1) for item in finding.get('items') or []
+                    for m in [re.match(r'^Symbol (\S+)', str(item.get('description', '')))] if m}
+        report = [f for f in findings if f.get('type') == 'pin_to_pin' and refs(f) & swapped]
+        return [f for f in findings if f not in report], report
 
     @staticmethod
     def _erc_context(model):
@@ -2389,9 +2440,16 @@ class KiCadProvider:
             if models is not None:
                 context = cls._erc_context(model)
                 return [cls._erc_key(f, context) for f in findings]
-            return [json.dumps([f.get('sheet'), f['type'], f['severity'], f['description'],
-                                sorted(f['items'], key=str), f.get('ids') or f.get('at')], sort_keys=True)
-                    for f in findings]
+            def key(f):
+                # A missing connection is the pad left unjoined: KiCad names whichever piece of
+                # its net's copper is nearest, which changes between runs of an unchanged board
+                # (5 Dec 2026: P0026's own open at P8.11 read as new, named by another track).
+                pads = sorted(str(item) for item in f['items'] if re.search(r'(?i)\bpad\b', str(item)))
+                if f['type'] == 'unconnected_items' and pads:
+                    return json.dumps([f['type'], f['severity'], pads])
+                return json.dumps([f.get('sheet'), f['type'], f['severity'], f['description'],
+                                   sorted(f['items'], key=str), f.get('ids') or f.get('at')], sort_keys=True)
+            return [key(f) for f in findings]
 
         old_model, new_model = models if models is not None else (None, None)
         old = Counter(keys(before, old_model))
@@ -3481,7 +3539,37 @@ class KiCadProvider:
             result['compared_to_original'] = self._compared(root, meta, signatures)
             result['errors_to_show'] = errors_to_show(work_copy_id, signatures)
             result['library'] = self._library_summary(root / 'project')
+            if meta.get('import'):
+                source = self._import_fitted(meta)
+                if source is not None:
+                    changes = self._fitted_changes(root / 'project', source)
+                    if changes:
+                        result['fitted_not_as_drawn'] = {
+                            'refs': sorted(changes, key=ref_order)[:120],
+                            'detail': 'fitted or not fitted differs from the client\'s import: put these back as '
+                                      'drawn (an import keeps the client\'s circuit; changes are a later fix)'}
             return dict(result, work_copy_id=work_copy_id, work_copy_revision=self._revision(root))
+
+    @staticmethod
+    def _import_fitted(meta):
+        """Each part of the client's import by reference, True where it is marked not fitted; None
+        when the import is no longer there to read."""
+        from alx.providers.kicad_swap import placed_parts
+        source = Path(meta.get('source') or '')
+        folder = source.parent if source.is_file() else source
+        if not folder.is_dir():
+            return None
+        try:
+            return {ref: part['dnp'] for ref, part in placed_parts(folder).items()}
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _fitted_changes(project, source):
+        """The parts whose fitted or not fitted differs from the client's import: ref -> not fitted now."""
+        from alx.providers.kicad_swap import placed_parts
+        return {ref: part['dnp'] for ref, part in placed_parts(project).items()
+                if ref in source and part['dnp'] != source[ref]}
 
     @staticmethod
     def _library_summary(project):
@@ -4130,12 +4218,23 @@ class KiCadProvider:
         return {'new': [shown_mismatch(line) for line in new], 'fixed': len(fixed) if now is not None else 0,
                 'available': now is not None, 'baseline': True}
 
+    @staticmethod
+    def _finding_key(finding):
+        """One DRC finding the same from run to run: a missing connection is its unjoined pad, as
+        KiCad names whichever copper of the net is nearest (5 Dec 2026: P0026's P8.11 open read
+        as new and resolved at once, named by another track)."""
+        items = finding['items']
+        pads = sorted(str(item) for item in items if re.search(r'(?i)\bpad\b', str(item)))
+        if finding['type'] == 'unconnected_items' and pads:
+            items = pads
+        return json.dumps([finding['type'], finding['severity'], finding['description'], items])
+
     def _new_faults(self, root, signatures):
         """DRC errors and unconnected items found now that his original did not have."""
         base = self._baseline(root)
         if base is None:
             return []
-        key = lambda f: json.dumps([f['type'], f['severity'], f['description'], f['items']])  # noqa: E731
+        key = self._finding_key
         new = Counter(map(key, signatures)) - Counter(map(key, base['drc']))
         faults = [dict(zip(('type', 'severity', 'description', 'items'), json.loads(item)))
                   for item in new.elements()]
@@ -4146,7 +4245,7 @@ class KiCadProvider:
         base = self._baseline(root)
         if base is None:
             return {'available': False}
-        key = lambda f: json.dumps([f['type'], f['severity'], f['description'], f['items']])  # noqa: E731
+        key = self._finding_key
         before, after = Counter(map(key, base['drc'])), Counter(map(key, signatures))
         new, resolved = after - before, before - after
         parity = self._compared_parity(root, meta)
@@ -4691,7 +4790,7 @@ class KiCadProvider:
                           if edited.get('steps', {}).get('placement') == 'needs_approval' else
                           'go on with the job; the board goes to him in the change order'))
 
-    def start_import(self, arguments):
+    def start_import(self, arguments):  # noqa: C901 - one call does the whole intake
         """His Altium import (procedure step 0, his) made workable in a new work copy, in one call
         (P0026, 4 Dec 2026: 1,711 calls and the import never reached the FireFli library).
 
@@ -4715,6 +4814,20 @@ class KiCadProvider:
             shutil.rmtree(root, ignore_errors=True)
             raise KiCadError('unsupported_project', {'detail': 'the import could not be read: %s' % error}) from error
         result = self._first_check(work_id, root, meta)
+        # In FireFli's format before anything else, changing no connection (Friedl, 5 Dec 2026):
+        # the client's frame off, FireFli's title block and font, every value shown, every
+        # reference and value placed clear.
+        try:
+            formatted = self.edit({'work_copy_id': work_id, 'intent': [], 'script': FORMAT_IMPORT_SCRIPT})
+            result['work_copy_revision'] = formatted.get('work_copy_revision', result.get('work_copy_revision'))
+            under = dict(json.loads(line.split(' ', 1)[1]) for line in str(formatted.get('stdout') or '').splitlines()
+                         if line.startswith('UNDER_TITLE_BLOCK '))
+            result['formatted'] = {'done': True}
+            if under:
+                # Left for the layout stage: moving parts is a layout change, shown to him first.
+                result['formatted']['under_title_block'] = under
+        except KiCadError as error:
+            result['formatted'] = {'done': False, 'why': str(error), **dict(error.recovery or {})}
         try:
             library = self._firefli_library()
         except KiCadError:
@@ -4971,6 +5084,10 @@ class KiCadProvider:
                 swapped = self._swap_many({'work_copy_id': arguments['work_copy_id'], 'swaps': swaps})
                 finished.update(swapped=swapped.get('swapped', []), side=swapped.get('side'),
                                 work_copy_revision=swapped.get('work_copy_revision'))
+                # Pin conflicts the library's pin types show in the client's circuit: for his report.
+                client = ((swapped.get('change_report') or {}).get('gate') or {}).get('client_design')
+                if client:
+                    finished['for_the_report'] = client
             except KiCadError as error:
                 finished['stopped'] = {'code': str(error), **dict(error.recovery or {})}
             return {'taken': taken, 'refused': refused, 'library_copy_id': arguments['library_copy_id'],

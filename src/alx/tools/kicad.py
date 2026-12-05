@@ -97,7 +97,7 @@ _CHECKED_FIELDS = {'work_copy_id': S, 'work_copy_revision': S,
                    'totals': TOTALS, 'violations': array(GROUP), 'unconnected_items': array(GROUP),
                    'schematic_parity': array(GROUP), 'erc': ERC, 'layout_rules': LAYOUT_RULES,
                    'compared_to_original': MAP, 'errors_to_show': ERRORS}
-CHECKED = obj({**_CHECKED_FIELDS, 'library': MAP}, tuple(_CHECKED_FIELDS))
+CHECKED = obj({**_CHECKED_FIELDS, 'library': MAP, 'fitted_not_as_drawn': MAP}, tuple(_CHECKED_FIELDS))
 _ACTION_DEFINITIONS = (
     CapabilityDefinition('check_kicad_board',
         'Run all-severity KiCad DRC with zone refill on a new isolated project copy. '
@@ -215,7 +215,10 @@ _ACTION_DEFINITIONS = (
         "of drawing is built into s.wire_pin_to(ref, pin, target) (straight out one grid step, "
         "then one turn), s.label_pin(ref, pin, name), s.ground_pin(ref, pin, '#PWR..') and "
         "s.power_pin(...) (on a short wire, GND down, power up), s.pin_direction(ref, pin) and "
-        "s.tidy_fields(ref) (reference and value beside the part, the same way every time): use "
+        "s.tidy_fields(ref) (reference and value beside the part, the same way every time; "
+        "s.tidy_all_fields() for every part of a sheet at once), s.format_import() (an import in "
+        "FireFli's format: the client's frame off, FireFli title block and font, values shown; "
+        "start_import does it): use "
         "them rather than placing wires, ports and text by hand; "
         "refill(b) and save(b); on a library copy (copy_library): footprints(lib), "
         "footprint(lib, name), save_footprint(lib, fp). Use them rather than guessing pcbnew names; refill "
@@ -706,9 +709,11 @@ START_IMPORT = CapabilityDefinition('start_import',
     'fitted is his to say). An import copy lists every ERC error, not only new ones, and its schematic '
     'cannot be approved while any part is not on the FireFli library (library_first). '
     'import_needs_friedl: the pages sit side by side with no root sheet, which only the KiCad window joins; '
-    'tell him what detail says.',
+    'tell him what detail says. The copy comes in FireFli\'s format (formatted says so): the client\'s frame '
+    'off, FireFli\'s title block and font, every value shown, references and values placed clear; the '
+    'circuit, fitted and not fitted included, stays as the client drew it until a fix is asked for.',
     obj({'project_dir': S}, ('project_dir',)),
-    obj({**_CHECKED_FIELDS, 'library': MAP, 'import': MAP}, (*_CHECKED_FIELDS, 'import')),
+    obj({**_CHECKED_FIELDS, 'library': MAP, 'import': MAP, 'formatted': MAP}, (*_CHECKED_FIELDS, 'import')),
     SideEffect.NONE, FAILURES)
 MATCH_PASSIVES = CapabilityDefinition('match_passives',
     'A board copy\'s resistors and capacitors not yet on FireFli parts, matched by value and size with any '
