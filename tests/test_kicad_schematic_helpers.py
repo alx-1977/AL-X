@@ -5,6 +5,7 @@ Needs KiCad; skipped where it is not installed (CI).
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -63,9 +64,10 @@ def schematic():
 
 @unittest.skipUnless(PYTHON.is_file() and CLI.is_file() and DEVICE.is_file(), "KiCad is not installed")
 class SchematicHelperTests(unittest.TestCase):
-    def run_script(self, folder, script, symbols=None, project="t"):
+    def run_script(self, folder, script, symbols=None, project="t", earlier=None):
         program = Path(folder) / "edit.py"
         program.write_text(HELPERS + SCHEMATIC_HELPERS + "_LIBRARY_SYMBOLS.update(%r)\n" % (symbols or {})
+                           + "_EARLIER_SHEETS.update(%r)\n" % (earlier or {})
                            + script_runner(script))
         done = subprocess.run([str(PYTHON), str(program), str(Path(folder) / (project + ".kicad_pcb"))],
                               capture_output=True, text=True, cwd=folder, timeout=120)
@@ -79,6 +81,95 @@ class SchematicHelperTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         return {name: nodes for nodes, name in netlist_nets(netlist_model(output.read_text())).items()}
+
+    def test_a_section_moves_to_its_own_page_with_every_connection_kept(self):
+        """Friedl, 5 Dec 2026: refactor by moving circuit sections to new pages, as in Altium."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "t.kicad_sch").write_text(schematic().replace('(paper "A4")', '(paper "A4")\n\t(title_block\n\t\t(rev "1.B")\n\t)', 1))
+            Path(folder, "t.kicad_pro").write_text("{}")
+            # R1 wired to R2 across the section's edge, and R3 to R4 through a local label used
+            # on both sides.
+            self.run_script(folder, """
+s = sheet("t.kicad_sch")
+a, b = s.symbol("R1")["pins"]["1"], s.symbol("R2")["pins"]["1"]
+s.add_wire(a, (a[0], b[1]))
+s.add_wire((a[0], b[1]), b)
+c, d = s.symbol("R3")["pins"]["1"], s.symbol("R4")["pins"]["2"]
+s.add_wire(c, (c[0], c[1] - 2.54))
+s.add_label("LINK", (c[0], c[1] - 2.54))
+s.add_wire(d, (d[0] + 2.54, d[1]))
+s.add_label("LINK", (d[0] + 2.54, d[1]))
+s.save()
+""")
+            before = {frozenset(map(tuple, nodes)) for nodes in self.netlist(folder).values()}
+            region = [114.3, 88.9, 139.7, 111.76]
+            out = self.run_script(folder, """
+print(move_section("t.kicad_sch", %r, "Link", "link.kicad_sch"))
+""" % region)
+            self.assertIn("'references': ['R2']", out)
+            after = {frozenset(map(tuple, nodes)) for nodes in self.netlist(folder).values()}
+            self.assertEqual(after, before)
+            self.assertTrue(any({str(node[0]) for node in net} >= {"R1", "R2"} for net in after), after)
+            self.assertIn("LINK_1", out)  # the cut wire's net had no name: named after the page
+            page = Path(folder, "link.kicad_sch").read_text()
+            self.assertIn('(paper "A3")', page)
+            self.assertIn('(rev "1.B")', page)
+            self.assertIn("(global_label", page)
+            # Drawn from the page's top left.
+            self.assertIn('"R2"', page)
+            self.assertNotIn("(at 127 101.6", page)
+
+    def test_an_import_is_put_in_firefli_format_without_changing_the_circuit(self):
+        """Friedl, 5 Dec 2026: the client's frame off, FireFli title block and font, values shown."""
+        def text(body, at, size=1.27):
+            return ('\t(text "%s"\n\t\t(exclude_from_sim no)\n\t\t(at %g %g 0)\n\t\t(effects\n\t\t\t(font\n'
+                    '\t\t\t\t(size %g %g)\n\t\t\t)\n\t\t)\n\t\t(uuid "%s")\n\t)\n' % (body, at[0], at[1], size, size, uuid.uuid4()))
+        with tempfile.TemporaryDirectory() as folder:
+            sheet_text = schematic()
+            # R1 shows its value through Altium's own field, and a rating beside it.
+            sheet_text = sheet_text.replace(
+                '(property "Value" "10k"\n\t\t\t(at 105.6 101.6 0)\n\t\t)',
+                '(property "Value" "${ALTIUM_VALUE}"\n\t\t\t(at 105.6 101.6 0)\n\t\t\t(hide yes)\n\t\t)\n'
+                '\t\t(property "ALTIUM_VALUE" "4k7"\n\t\t\t(at 105.6 101.6 0)\n\t\t)\n'
+                '\t\t(property "VOLTE" "16v"\n\t\t\t(at 105.6 104.1 0)\n\t\t)', 1)
+            self.assertIn("ALTIUM_VALUE", sheet_text)
+            frame = (text("DWG NO:", (280, 200)) + text("Alfredo", (270, 205)) + text("${ENGINEER}", (275, 195)) + text("1.B", (285, 205))
+                     + text("THIS DOCUMENT IS THE PROPERTY OF", (3, 6))
+                     + '\t(polyline\n\t\t(pts\n\t\t\t(xy 2 3) (xy 290 3)\n\t\t)\n\t\t(stroke\n\t\t\t(width 0)\n'
+                       '\t\t\t(type default)\n\t\t)\n\t\t(uuid "%s")\n\t)\n' % uuid.uuid4()
+                     + text("Power supply notes", (120, 60), 2.54))
+            sheet_text = sheet_text.replace("\t(sheet_instances", frame + "\t(sheet_instances", 1)
+            Path(folder, "t.kicad_sch").write_text(sheet_text)
+            Path(folder, "t.kicad_pro").write_text('{"schematic": {"page_layout_descr_file": "empty.kicad_wks"}}')
+            before = self.netlist(folder)
+            out = self.run_script(folder, """
+s = sheet("t.kicad_sch")
+print("removed", sorted(s.format_import()))
+print("under", s.under_title_block)
+s.tidy_all_fields()
+s.save()
+""")
+            self.assertIn("removed ['${ENGINEER}', '1.B', 'Alfredo', 'DWG NO:', 'THIS DOCUMENT IS THE PROPERTY OF']", out)
+            after = Path(folder, "t.kicad_sch").read_text()
+            self.assertNotIn("ALTIUM_VALUE", after)
+            self.assertIn('(property "Value" "4k7"', after)
+            value = re.search(r'\(property "Value" "4k7".*?\n\t\t\)', after, re.S).group(0)
+            self.assertNotIn("hide yes", value)
+            rating = re.search(r'\(property "VOLTE" "16v".*?\n\t\t\)', after, re.S).group(0)
+            self.assertIn("hide yes", rating)
+            self.assertIn("Power supply notes", after)
+            self.assertNotIn("(polyline", after)
+            self.assertIn('(rev "1.B")', after)
+            self.assertNotIn("(comment", after)
+            # His standard page is A3: the A4 drawing grows onto it, clear of the title block.
+            self.assertIn('(paper "A3")', after)
+            self.assertIn("under []", out)
+            self.assertNotIn("ENGINEER", after)
+            self.assertIn('(face "Roboto")', after)
+            settings = json.loads(Path(folder, "t.kicad_pro").read_text())
+            self.assertEqual(settings["schematic"]["page_layout_descr_file"],
+                             "${FIREFLI_KICAD_LIB}/templates/ALX-Precision-A3.kicad_wks")
+            self.assertEqual(self.netlist(folder), before)
 
     def test_p0005_labels_depend_on_block_boundaries_not_sheet_membership(self):
         from alx.providers.kicad_style import label_violations
@@ -108,6 +199,52 @@ block_grid(s, "combined", (25.4, 63.5), ["left", "right"], ["top", "bottom"],
 """)
             violations = label_violations(top, model)
             self.assertEqual({issue["net"] for issue in violations.values()}, {"/RS485_D", "/RS485_R"})
+
+    def test_a_part_comes_back_as_an_earlier_version_drew_it(self):
+        """1 Dec 2026: putting SW3 back took 160 reads of old sheet files and a hand redraw."""
+        with tempfile.TemporaryDirectory() as folder:
+            top = Path(folder, "t.kicad_sch")
+            shutil.copyfile(P0005_FIXTURE, top)
+            before = self.netlist(folder)
+            earlier = {"t.kicad_sch": top.read_text()}
+            self.run_script(folder, 's = sheet("t.kicad_sch")\ns.remove_symbol("R10")\ns.save()')
+            self.assertNotEqual(self.netlist(folder), before)
+            out = self.run_script(folder, """
+print(restore_parts(["R10"]))
+try:
+    restore_parts(["R11"])
+except ValueError as error:
+    print("refused", error)
+""", earlier=earlier)
+            self.assertIn("'parts': ['R10']", out)
+            self.assertIn("refused R11 already in this copy", out)
+            self.assertEqual(self.netlist(folder), before)
+
+    def test_a_part_drawn_from_its_lib_name_comes_back_with_that_drawing(self):
+        """PR #259 review: restore_parts looked the drawing up by lib_id; an Altium import names its
+        variants by lib_name, and the restored part came back without its drawing."""
+        with tempfile.TemporaryDirectory() as folder:
+            top = Path(folder, "t.kicad_sch")
+            text = Path(P0005_FIXTURE).read_text()
+            lib = "FireFli_Resistors:RC0603FR-072K2L"
+            cache = re.search(r'\n\t\t\(symbol "%s"\n.*?\n\t\t\)' % re.escape(lib), text, re.S).group(0)
+            variant = cache.replace('(symbol "%s"' % lib, '(symbol "R_variant"', 1).replace(
+                '(symbol "RC0603FR-072K2L_', '(symbol "R_variant_')
+            at = text.index('(property "Reference" "R10"')
+            start = text.rindex("\n\t(symbol\n", 0, at)
+            text = (text[:start] + text[start:at].replace('\t\t(lib_id "%s")' % lib,
+                                                         '\t\t(lib_name "R_variant")\n\t\t(lib_id "%s")' % lib, 1)
+                    + text[at:])
+            text = text.replace(cache, cache + variant, 1)
+            top.write_text(text)
+            before = self.netlist(folder)
+            earlier = {"t.kicad_sch": top.read_text()}
+            # His copy without R10 and without its variant drawing.
+            self.run_script(folder, 's = sheet("t.kicad_sch")\ns.remove_symbol("R10")\ns.save()')
+            top.write_text(top.read_text().replace(variant, ""))
+            self.run_script(folder, 'print(restore_parts(["R10"]))', earlier=earlier)
+            self.assertIn('(symbol "R_variant"', top.read_text())
+            self.assertEqual(self.netlist(folder), before)
 
     def test_p0005_power_and_ic_orientation_follow_library_graphics(self):
         from alx.providers.kicad_style import orientation_violations

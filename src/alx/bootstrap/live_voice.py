@@ -147,6 +147,7 @@ from alx.specialists.worker import MechanicalWorker
 from alx.specialists.board_agent import BoardJobAgent
 from alx.bootstrap.look import ALX_STORAGE
 from alx.tools.board_agent import (
+    APPROVAL_EXEMPT_WHEN as BOARD_AGENT_APPROVAL_EXEMPT_WHEN,
     BOARD_AGENT_CAPABILITIES, BOARD_AGENT_KICAD_ACTIONS, DEFINITION as BOARD_AGENT_DEFINITION,
     board_agent_call_refusal, build_board_agent_executors,
 )
@@ -575,6 +576,7 @@ async def run(repository_root: Path) -> None:
         current_call_id.get,
         read_page=None if kicad_runtime.provider is None else kicad_runtime.provider.datasheet_section,
         read_layout_check=None if kicad_runtime.provider is None else kicad_runtime.provider.layout_check_result,
+        read_schematic=None if kicad_runtime.provider is None else kicad_runtime.provider.schematic_section,
         # D-075: the screen as drawn comes back to her as a picture.
         capture=partial(
             capture_screen,
@@ -1148,7 +1150,8 @@ async def run(repository_root: Path) -> None:
     )
     if board_agent_definitions:
         register((BOARD_AGENT_DEFINITION,), TraceSubsystem.WORKER)
-        policies[BOARD_AGENT_DEFINITION.capability_id] = AuthorityPolicy(frozenset({"self.read"}))
+        policies[BOARD_AGENT_DEFINITION.capability_id] = AuthorityPolicy(
+            frozenset({"self.read"}), approval_required=True, approval_exempt_when=BOARD_AGENT_APPROVAL_EXEMPT_WHEN)
         board_agent = BoardJobAgent(providers.board_agent, board_agent_dispatch, board_agent_definitions,
                                     storage_root / "board-jobs",
                                     presentation_model=providers.board_presentation,

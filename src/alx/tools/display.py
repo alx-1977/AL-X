@@ -63,6 +63,10 @@ _PAGE = StructuredSchema(
     {"page": StructuredSchema(ValueKind.INTEGER), "section": _POINT, "caption": _STRING,
      "boxes": StructuredSchema(ValueKind.ARRAY, items=_BOX)},
     ("page", "section"), extra_properties=False)
+_SCHEMATIC = StructuredSchema(
+    ValueKind.OBJECT,
+    {"work_copy_id": _STRING, "sheet": _STRING, "refs": _NAMES, "label": _STRING, "sublabel": _STRING},
+    ("work_copy_id", "sheet", "refs"), extra_properties=False)
 _CHECKED = StructuredSchema(ValueKind.OBJECT, {"layout_check": _STRING, "no_layout": _STRING},
                             (), extra_properties=False)
 _REFERENCE = StructuredSchema(
@@ -114,13 +118,17 @@ DEFINITION = CapabilityDefinition(
     "KiCad measured against each number, red where it differs, amber where a number is not "
     "yet accounted for, and boxes them on the datasheet page; the verdict cannot be ok "
     "unless the check passed. Only where no datasheet gives a layout for these parts, "
-    "no_layout says so in a short reason, shown to him as not checked.",
+    "no_layout says so in a short reason, shown to him as not checked. A question about parts "
+    "on a schematic shows them: schematic names your copy (work_copy_id), one sheet file and up to "
+    "8 refs, and KiCad's drawing of that part of the sheet fills the screen with each part boxed, "
+    "beside your title, verdict and items: the question in plain words, what each choice means "
+    "and what you propose. Never ask him about parts he cannot see. Not with views.",
     StructuredSchema(
         ValueKind.OBJECT,
         {"title": _STRING, "subtitle": _STRING, "context": _STRING, "verdict": _TONED,
          "items": StructuredSchema(ValueKind.ARRAY, items=_ITEM), "note": _STRING,
          "said": _STRING, "views": StructuredSchema(ValueKind.ARRAY, items=_VIEW),
-         "reference": _REFERENCE, "checked": _CHECKED},
+         "reference": _REFERENCE, "checked": _CHECKED, "schematic": _SCHEMATIC},
         ("title",), extra_properties=False),
     StructuredSchema(
         ValueKind.OBJECT, {"shown": StructuredSchema(ValueKind.BOOLEAN),
@@ -345,6 +353,7 @@ def build_display_executors(
     read_page: Callable[[Mapping[str, Any]], bytes] | None = None,
     capture: Callable[[str, int], str | None] | None = None,
     read_layout_check: Callable[[str], Mapping[str, Any] | None] | None = None,
+    read_schematic: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
 ) -> Mapping[str, Callable[[Mapping[str, Any]], CapabilityResult]]:
     def failed(code: str, reason: str = "") -> CapabilityResult:
         failure = {"code": code, **({"reason": reason[:300]} if reason else {})}
@@ -409,8 +418,28 @@ def build_display_executors(
             display["checked"] = checked
             chosen = arguments.get("reference") or measured_reference
             reference, page_requests = (None, []) if not chosen else _reference(chosen)
+            question = arguments.get("schematic")
+            if question and views:
+                raise ValueError("a schematic is shown on its own, not with board views")
+            if question and not [ref for ref in question.get("refs") or () if str(ref).strip()]:
+                raise ValueError("schematic.refs names the parts the question is about")
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             return failed("arguments_unusable", str(error))
+        schematic = None
+        if question:
+            if read_schematic is None or read_page is None:
+                return failed("unavailable", "KiCad is not available to draw the schematic")
+            try:
+                schematic, more = _reference(read_schematic(question))
+            except Exception as error:  # noqa: BLE001 - reported as her evidence
+                code = getattr(error, "code", None) or (error.args[0] if error.args else "")
+                code = code if code in _FAILURES else "section_failed"
+                detail = getattr(error, "recovery", None) or {}
+                return failed(code, str(detail.get("detail", "") if isinstance(detail, Mapping) else error))
+            # Its page images follow the datasheet's.
+            for page in schematic["pages"]:
+                page["asset"] += len(page_requests)
+            page_requests = page_requests + more
         if views and read_section is None:
             return failed("unavailable", "KiCad is not available to read boards")
         if page_requests and read_page is None:
@@ -487,6 +516,7 @@ def build_display_executors(
                 detail = getattr(error, "recovery", None) or {}
                 return failed(code, str(detail.get("detail", "") if isinstance(detail, Mapping) else ""))
         display["reference"] = reference
+        display["schematic"] = schematic
         version = board.publish(display, tuple(assets))
         # The screen polls every two seconds, then loads and draws the page.
         shown = board.wait_drawn(version, draw_wait_seconds)

@@ -81,6 +81,13 @@ def paused_goal(goal_id: str = "goal-a") -> GoalState:
     )
 
 
+def blocked_goal(goal_id: str = "goal-a") -> GoalState:
+    """A goal stopped by a cause outside her: no call of hers resumes it."""
+    return replace(paused_goal(goal_id), status=GoalStatus.BLOCKED,
+                   stop_reason=GoalStopReason.GENUINELY_BLOCKED,
+                   blockers=(WorkItem("blocker-1", "waiting on an outside party"),))
+
+
 def active_goal(goal_id: str = "goal-a") -> GoalState:
     return GoalState(
         goal_id,
@@ -634,8 +641,8 @@ class BlockedDispatchTests(Fixture):
                          "active_goal_required")
         self.assertEqual(self.broker.calls, [])
 
-    def test_effectful_call_against_a_selected_paused_goal_is_one_decision(self) -> None:
-        self.store.create(paused_goal(), "conversation-1", RETENTION)
+    def test_effectful_call_against_a_selected_blocked_goal_is_one_decision(self) -> None:
+        self.store.create(blocked_goal(), "conversation-1", RETENTION)
         reasoner = Queued(
             AgentDecision(goal_id="goal-a"),
             AgentDecision(call=removal(), approval_proposal=approval()),
@@ -643,13 +650,12 @@ class BlockedDispatchTests(Fixture):
         )
         self.assert_one_explanation_then_checkpoint(reasoner, selected=True)
 
-    def test_reselecting_the_current_awaiting_input_goal_after_restart_resumes_dispatch(self):
+    def test_acting_on_a_selected_awaiting_input_goal_resumes_it_at_once(self):
+        """A parked goal resumes on her first effectful call, after a restart too (D-085)."""
         self.store.create(paused_goal(), "conversation-1", RETENTION)
         self.store.close()
         self.store = SQLiteGoalStore(self.root / "goals.sqlite3")
         reasoner = Queued(
-            AgentDecision(goal_id="goal-a"),
-            AgentDecision(call=removal(), approval_proposal=approval()),
             AgentDecision(goal_id="goal-a"),
             AgentDecision(call=removal(), approval_proposal=approval()),
             AgentDecision(goal_proposal=GoalProposal(GoalMutationKind.UPDATE, outstanding_work=())),
@@ -657,12 +663,11 @@ class BlockedDispatchTests(Fixture):
         )
         outcome = self.agent(reasoner).process(conversation(), RETENTION, 25)
         self.assertEqual(outcome.state, CoreState.RESPONDED)
-        self.assertEqual(reasoner.contexts[2].refused_calls[0]["reason"], "active_goal_required")
+        self.assertEqual(reasoner.contexts[2].refused_calls, ())
         self.assertEqual(self.broker.executed, 1)
         goal = self.store.load("goal-a").state
         self.assertEqual(goal.status, GoalStatus.ACTIVE)
         self.assertIsNone(goal.stop_reason)
-        self.assertEqual(reasoner.contexts[3].active_goal.outstanding_work, paused_goal().outstanding_work)
 
     def test_effectful_call_without_any_goal_is_one_decision(self) -> None:
         reasoner = Queued(
@@ -678,7 +683,7 @@ class BlockedDispatchTests(Fixture):
         One to decide, one to explain the refusal. The dedup, not the budget,
         is what stops it there -- an insistent Core cannot buy a third.
         """
-        self.store.create(paused_goal(), "conversation-1", RETENTION)
+        self.store.create(blocked_goal(), "conversation-1", RETENTION)
         reasoner = Queued(
             AgentDecision(goal_id="goal-a"),
             *([AgentDecision(call=removal(), approval_proposal=approval())] * 24),
@@ -782,7 +787,7 @@ class ApprovalOrderingTests(Fixture):
     """Eligibility, then approval, then dispatch, then consumption."""
 
     def test_an_ineligible_goal_does_not_record_or_consume_the_approval(self) -> None:
-        self.store.create(paused_goal(), "conversation-1", RETENTION)
+        self.store.create(blocked_goal(), "conversation-1", RETENTION)
         before = self.store.load("goal-a")
         reasoner = Queued(
             AgentDecision(goal_id="goal-a"),
@@ -796,7 +801,7 @@ class ApprovalOrderingTests(Fixture):
 
     def test_the_approval_remains_usable_once_the_goal_is_corrected(self) -> None:
         """The same approval, from the same turn, on the next reasoning pass."""
-        self.store.create(paused_goal(), "conversation-1", RETENTION)
+        self.store.create(blocked_goal(), "conversation-1", RETENTION)
         blocked = Queued(
             AgentDecision(goal_id="goal-a"),
             AgentDecision(call=removal(), approval_proposal=approval()),
@@ -949,6 +954,8 @@ class RunawayScenarioTests(unittest.TestCase):
         goal is untouched, nothing reaches the broker, and the person's turn
         is still recorded durably.
         """
+        paused = self.goals.load("goal-a")
+        self.goals.replace(blocked_goal(), paused.retention_until, paused.revision)
         before = self.goals.load("goal-a")
         reasoner = Queued(
             AgentDecision(goal_id="goal-a"),

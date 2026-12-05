@@ -18,10 +18,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from alx.config.settings import KiCadSettings  # noqa: E402
-from alx.providers.kicad import KiCadError, KiCadProvider, _non_library_parts, library_inventory  # noqa: E402
+from alx.providers.kicad import KiCadError, KiCadProvider, library_inventory  # noqa: E402
+from alx.providers.kicad_swap import off_library_parts  # noqa: E402
 from alx.providers.kicad_library_parts import part_name, with_catalogue_row  # noqa: E402
 from alx.providers.coding_process import run_kicad_engine  # noqa: E402
 from alx.providers.kicad_part_builder import PartSpecError, build_footprint, build_symbol  # noqa: E402
+from support import maker_step  # noqa: E402
 
 KICAD = Path("/Applications/KiCad/KiCad.app/Contents")
 CLI = KICAD / "MacOS/kicad-cli"
@@ -110,13 +112,94 @@ class LibraryCopyTests(unittest.TestCase):
             root = self.library(Path(folder))
             self.assertIn("catalogue/FireFli_ICs.csv", library_inventory(root))
 
+    def test_a_library_copy_is_saved_without_approval_and_backed_up(self) -> None:
+        """D-085: library parts are saved as she goes; what each save replaces is kept."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve()
+            root = self.library(folder)
+            settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder / "designs")},
+                                                      folder / "storage")
+            provider = KiCadProvider(settings, lambda exe, args: None)
+            copy = provider.copy_library({"library_dir": str(root)})
+            project = settings.work_root / copy["work_copy_id"] / "project"
+            symbols = project / "symbols" / "FireFli_ICs.kicad_sym"
+            symbols.write_text(symbols.read_text().replace("firefli_lib", "firefli_lib_v2"))
+            saved = provider.save_library({"work_copy_id": copy["work_copy_id"]})
+            self.assertEqual(saved["written"], [str(root / "symbols" / "FireFli_ICs.kicad_sym")])
+            self.assertIn("firefli_lib_v2", (root / "symbols" / "FireFli_ICs.kicad_sym").read_text())
+            self.assertIn('"firefli_lib")', Path(saved["backed_up"][0]).read_text())
+            # The same copy saves again.
+            symbols.write_text(symbols.read_text().replace("firefli_lib_v2", "firefli_lib_v3"))
+            provider.save_library({"work_copy_id": copy["work_copy_id"]})
+            self.assertIn("firefli_lib_v3", (root / "symbols" / "FireFli_ICs.kicad_sym").read_text())
+            # write_back would spend a yes on it: refused, pointing at save_library.
+            with self.assertRaises(KiCadError) as refused:
+                provider.write_back({"work_copy_id": copy["work_copy_id"], "project_dir": str(root),
+                                     "work_copy_revision": provider._revision(settings.work_root / copy["work_copy_id"])})
+            self.assertIn("save_library", str(refused.exception.recovery))
+
     def test_parts_that_are_not_library_parts_are_found(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             sheet = ('(kicad_sch\n\t(symbol\n\t\t(lib_id "Device:D_Schottky")\n\t\t(property "Reference" "D14")\n\t)\n'
                      '\t(symbol\n\t\t(lib_id "FireFli_ICs:LM393A-DFGR")\n\t\t(property "Reference" "IC4")\n\t)\n'
                      '\t(symbol\n\t\t(lib_id "power:GND")\n\t\t(property "Reference" "#PWR01")\n\t)\n)\n')
             (Path(folder) / "a.kicad_sch").write_text(sheet)
-            self.assertEqual(_non_library_parts(folder), [("D14", "Device:D_Schottky")])
+            self.assertEqual(off_library_parts(folder), [("D14", "Device:D_Schottky")])
+
+    def test_a_library_part_takes_the_makers_model_without_reading_it(self) -> None:
+        """1 Dec: the back-hinge FPC's STEP was read in 142 pieces and pasted in by scripts."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve()
+            root = self.library(folder)
+            (root / "footprints" / "FireFli_ICs.pretty" / "DFN8.kicad_mod").write_text(
+                '(footprint "DFN8"\n\t(layer "F.Cu")\n\t(model "${FIREFLI_KICAD_LIB}/3dmodels/x-envelope.step")\n)\n')
+            inbox = folder / "inbox"
+            (inbox / "maker").mkdir(parents=True)
+            (inbox / "maker" / "DFN8.stp").write_bytes(maker_step(2.0, 3.0, 0.5))
+            (inbox / "box").mkdir()
+            (inbox / "box" / "box.step").write_bytes(maker_step(2.0, 3.0, 0.5, curved=False))
+            settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder / "designs")},
+                                                      folder / "storage")
+            provider = KiCadProvider(settings, lambda exe, args: None)
+            provider.parts_inbox = inbox
+            copy = provider.copy_library({"library_dir": str(root)})["work_copy_id"]
+            # As the broker hands it over: lists frozen into tuples (PR #259 review).
+            done = provider.set_model({"work_copy_id": copy, "footprint": "FireFli_ICs:DFN8", "files": "maker",
+                                       "body": (2.0, 3.0)})
+            self.assertEqual(done["footprint"], "FireFli_ICs/DFN8")
+            self.assertIn("refresh_models", done["next"])
+            project = settings.work_root / copy / "project"
+            footprint = (project / "footprints" / "FireFli_ICs.pretty" / "DFN8.kicad_mod").read_text()
+            self.assertIn('(model "${FIREFLI_KICAD_LIB}/3dmodels/FireFli_ICs.3dshapes/DFN8.step"', footprint)
+            self.assertNotIn("envelope", footprint)
+            self.assertEqual((project / "3dmodels" / "FireFli_ICs.3dshapes" / "DFN8.step").read_bytes(),
+                             maker_step(2.0, 3.0, 0.5))
+            for wrong, says in (({"files": "box"}, "only plain boxes"), ({"body": [8.0, 3.0]}, "datasheet body"),
+                                ({"footprint": "FireFli_ICs/NONE"}, "no footprint")):
+                with self.assertRaises(KiCadError) as refused:
+                    provider.set_model(dict({"work_copy_id": copy, "footprint": "FireFli_ICs/DFN8", "files": "maker",
+                                             "body": [2.0, 3.0]}, **wrong))
+                self.assertIn(says, refused.exception.recovery["detail"])
+
+    def test_a_standard_package_takes_kicads_own_model_without_parts_inbox(self) -> None:
+        """4 Dec 2026: R81's 2010 waited on a STEP in Parts-Inbox; KiCad's own model serves until
+        the maker's replaces it (Friedl: a library clean-up, never a stop)."""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            shared = folder / "kicad"
+            (shared / "3dmodels" / "Resistor_SMD.3dshapes").mkdir(parents=True)
+            (shared / "3dmodels" / "Resistor_SMD.3dshapes" / "R_2010_5025Metric.step").write_bytes(
+                maker_step(2.0, 3.0, 0.5))
+            settings = KiCadSettings.from_environment({"ALX_KICAD_DESIGN_ROOTS": str(folder / "designs")},
+                                                      folder / "storage")
+            provider = KiCadProvider(settings, lambda exe, args: None)
+            provider.kicad_shared = shared
+            self.assertEqual(provider._stock_model("R_2010_5025Metric.step").name, "R_2010_5025Metric.step")
+            self.assertIsNone(provider._stock_model("R_9999.step"))
+            self.assertIsNone(provider._stock_model("../x.step"))
+            with self.assertRaises(KiCadError) as refused:
+                provider._part_model("FireFli_Resistors", "X", {"body": [2.0, 3.0]}, "", None, "R_9999.step", None)
+            self.assertIn("KiCad's own model", refused.exception.recovery["detail"])
 
     @unittest.skipUnless(CLI.is_file(), "KiCad is not installed")
     def test_a_part_is_built_from_the_datasheet_and_kicad_reads_it(self) -> None:
@@ -127,12 +210,17 @@ class LibraryCopyTests(unittest.TestCase):
                                                       folder / "storage")
             provider = KiCadProvider(settings, lambda exe, args: subprocess.run([exe, *args], capture_output=True,
                                                                                 text=True))
+            inbox = folder / "inbox"
+            (inbox / "SN74LVC1G123").mkdir(parents=True)
+            (inbox / "SN74LVC1G123" / "DQE0008A.step").write_bytes(maker_step(2.0, 3.0, 0.5))
+            provider.parts_inbox = inbox
             copy = provider.copy_library({"library_dir": str(root)})
             part = {"work_copy_id": copy["work_copy_id"], "library": "ICs", "mpn": "SN74LVC1G123DQER",
                     "manufacturer": "Texas Instruments", "description": "Monostable, DFN-8",
                     "datasheet": "https://www.ti.com/lit/ds/symlink/sn74lvc1g123.pdf", "reference": "U",
                     "pins": PINS8 + [{"number": "9", "name": "EP", "type": "passive", "side": "bottom"}],
-                    "footprint": DFN8, "spice_none": "TI publishes IBIS only for this logic family"}
+                    "footprint": DFN8, "files": "SN74LVC1G123",
+                    "spice_none": "TI publishes IBIS only for this logic family"}
             added = provider.add_part(part)
             self.assertEqual(added["symbol"], "FireFli_ICs:SN74LVC1G123DQER")
             self.assertEqual(added["built"]["pads"], 9)
@@ -146,7 +234,7 @@ class LibraryCopyTests(unittest.TestCase):
             catalogue = (project / "catalogue" / "FireFli_ICs.csv").read_text()
             self.assertIn("SN74LVC1G123DQER", catalogue)
             self.assertIn("no SPICE model from the maker", catalogue)
-            # The generated body is a file in the library, named by the footprint (Fusion needs it).
+            # The maker's model is a file in the library, named by the footprint (Fusion needs it).
             self.assertTrue((project / "3dmodels" / "FireFli_ICs.3dshapes" / "SN74LVC1G123DQER.step").is_file())
             footprint = (project / "footprints" / "FireFli_ICs.pretty" / "SN74LVC1G123DQER.kicad_mod").read_text()
             self.assertIn('${FIREFLI_KICAD_LIB}/3dmodels/FireFli_ICs.3dshapes/SN74LVC1G123DQER.step', footprint)
@@ -167,8 +255,7 @@ class LibraryCopyTests(unittest.TestCase):
             provider.add_part(other)
             # His library has no FireFli_ICs.3dshapes folder yet: write-back makes it (review of #247).
             self.assertFalse((root / "3dmodels").exists())
-            provider.write_back({"work_copy_id": copy["work_copy_id"], "project_dir": str(root),
-                                 "work_copy_revision": provider._revision(settings.work_root / copy["work_copy_id"])})
+            provider.save_library({"work_copy_id": copy["work_copy_id"]})
             self.assertTrue((root / "3dmodels" / "FireFli_ICs.3dshapes" / "SN74LVC1G123DQER.step").is_file())
             with self.assertRaises(KiCadError):
                 provider.add_part(part)
@@ -176,6 +263,15 @@ class LibraryCopyTests(unittest.TestCase):
             with self.assertRaises(KiCadError) as refused:
                 provider.add_part({k: v for k, v in dict(part, mpn="OTHER").items() if k != "spice_none"})
             self.assertIn("spice", refused.exception.recovery["detail"])
+            # Without the maker's STEP, or with only a box drawn to the datasheet size, it is not added either.
+            with self.assertRaises(KiCadError) as refused:
+                provider.add_part({k: v for k, v in dict(part, mpn="NOSTEP").items() if k != "files"})
+            self.assertIn("no STEP model", refused.exception.recovery["detail"])
+            (inbox / "box").mkdir()
+            (inbox / "box" / "box.step").write_bytes(maker_step(2.0, 3.0, 0.5, curved=False))
+            with self.assertRaises(KiCadError) as refused:
+                provider.add_part(dict(part, mpn="BOXED", files="box"))
+            self.assertIn("only plain boxes", refused.exception.recovery["detail"])
 
     @unittest.skipUnless(CLI.is_file() and Path("/opt/homebrew/bin/ngspice").is_file(), "KiCad or ngspice missing")
     def test_a_pspice_dialect_model_from_the_inbox_is_accepted(self) -> None:
@@ -193,6 +289,8 @@ class LibraryCopyTests(unittest.TestCase):
                                                       folder / "storage")
             provider = KiCadProvider(settings, lambda exe, args: subprocess.run([exe, *args], capture_output=True,
                                                                                 text=True))
+            (inbox / "SOT-23").mkdir()
+            (inbox / "SOT-23" / "SOT-23.step").write_bytes(maker_step(1.0, 0.6, 0.37))
             provider.parts_inbox = inbox
             provider.engine_paths = {"ngspice": Path("/opt/homebrew/bin/ngspice")}
             provider.execute_engine = run_kicad_engine
@@ -201,6 +299,7 @@ class LibraryCopyTests(unittest.TestCase):
             added = provider.add_part({
                 "work_copy_id": copy["work_copy_id"], "library": "ICs", "mpn": "2N7002", "manufacturer": "Diodes",
                 "description": "N-MOSFET", "datasheet": "https://example.test/2n7002.pdf", "reference": "Q",
+                "files": "SOT-23",
                 "pins": [{"number": "1", "name": "G", "type": "input"}, {"number": "2", "name": "S", "type": "passive"},
                          {"number": "3", "name": "D", "type": "passive"}],
                 "footprint": {"package": "pads", "body": [1, 0.6], "height": 0.37, "pads": [

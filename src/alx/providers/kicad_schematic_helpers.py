@@ -20,6 +20,9 @@ _TOKEN = _re.compile(r'\s*(\(|\)|"(?:[^"\\]|\\.)*"|[^\s()]+)')
 # Library symbols the edit named (symbols: ["FireFli_ICs:RFSW6024TR13"]), copied
 # in by the tool: the script cannot read his library itself.
 _LIBRARY_SYMBOLS = {}
+# Sheets of an earlier version of the project the edit named (earlier: a backup folder), by
+# file name, copied in by the tool for restore_parts.
+_EARLIER_SHEETS = {}
 _DESIGN_BLOCKS = {}
 
 
@@ -164,16 +167,26 @@ def _lib_outline(symbol):
     return points
 
 
+def _drawing_key(symbol):
+    """The cached drawing a placed symbol is drawn from: its lib_name when it has one, which KiCad
+    uses before lib_id (an Altium import names its variants so: P0026's "Cap ceramic_2" of
+    "Mylib+Rev+4:Cap ceramic"; read by lib_id, 48 of its symbols had the wrong pins)."""
+    named = _child(symbol, "lib_name")
+    return _unq(named[1]) if named else _unq(_child(symbol, "lib_id")[1])
+
+
 def _placed(at, mirror, x, y):
-    """A library point (y up) placed on the sheet (y down): mirrored, then turned."""
+    """A library point (y up) placed on the sheet (y down): turned, then mirrored on the sheet, as
+    KiCad places it. The order matters only for a part both turned 90 degrees and mirrored (P0026:
+    R23 at 90 degrees mirrored x was read with its second pin 20 mm from where its wire ends)."""
     sx, sy = x, -y
-    if mirror == "x":
-        sy = -sy
-    elif mirror == "y":
-        sx = -sx
     turn = _math.radians(-float(at[3]) if len(at) > 3 else 0.0)
     rx = sx * _math.cos(turn) - sy * _math.sin(turn)
     ry = sx * _math.sin(turn) + sy * _math.cos(turn)
+    if mirror == "x":
+        ry = -ry
+    elif mirror == "y":
+        rx = -rx
     return _r((float(at[1]) + rx, float(at[2]) + ry))
 
 
@@ -256,7 +269,7 @@ def _orientation_findings(text):
     root, _ = _sx(text)
     libs = {_unq(n[1]): n for n in _children(_child(root, "lib_symbols") or [], "symbol")}
     for symbol in _children(root, "symbol"):
-        lib = libs.get(_unq(_child(symbol, "lib_id")[1]))
+        lib = libs.get(_drawing_key(symbol))
         if lib is None:
             continue
         props = {_unq(p[1]): _unq(p[2]) for p in _children(symbol, "property")}
@@ -366,12 +379,21 @@ class Sheet:
     def _tree(self):
         return _sx(self.text)
 
+    def _view(self):
+        """The parsed sheet for reading only, parsed again only when the text changed (P0026: a
+        156-part swap parsed a 1.1 MB sheet 17 times per part and ran out of time). Never edited in
+        place: a method that changes nodes uses _tree."""
+        if self.__dict__.get("_viewed") is not self.text:
+            self._view_tree = _sx(self.text)
+            self._viewed = self.text
+        return self._view_tree
+
     def _libs(self, root):
         cache = _child(root, "lib_symbols") or []
         return {_unq(item[1]): item for item in _children(cache, "symbol")}
 
     def _symbol_pins(self, symbol, libs):
-        lib = libs.get(_unq(_child(symbol, "lib_id")[1]))
+        lib = libs.get(_drawing_key(symbol))
         if lib is None:
             return {}
         at, mirror = _child(symbol, "at"), _child(symbol, "mirror")
@@ -387,12 +409,16 @@ class Sheet:
                 return _unq(item[2])
         return ""
 
-    def symbols(self):
-        """List of dicts with ref, lib_id, value, at (x, y), rotation, mirror, uuid and pins {number: (x, y)}."""
-        root, _ = self._tree()
+    def symbols(self, only=None):
+        """List of dicts with ref, lib_id, value, at (x, y), rotation, mirror, uuid and pins {number: (x, y)}.
+        only: just the symbols with that reference (P0026: one lookup worked out every pin of the
+        sheet's 200 symbols, and a 156-part swap ran out of time)."""
+        root, _ = self._view()
         libs = self._libs(root)
         found = []
         for symbol in _children(root, "symbol"):
+            if only is not None and self._ref(symbol) != only:
+                continue
             at = _child(symbol, "at")
             props = {_unq(p[1]): _unq(p[2]) for p in _children(symbol, "property")}
             mirror = _child(symbol, "mirror")
@@ -472,7 +498,7 @@ class Sheet:
         if not found:
             raise self._missing(ref)
         symbol = found[0]
-        return symbol, libs.get(_unq(_child(symbol, "lib_id")[1])), spans
+        return symbol, libs.get(_drawing_key(symbol)), spans
 
     def pin_direction(self, ref, pin):
         """The way a pin points out of its part on the sheet: (1, 0) right, (0, 1) down, ..."""
@@ -911,7 +937,7 @@ class Sheet:
         pins, bodies, ports, parts, values = [], [], [], [], {}
         for symbol in _children(root, "symbol"):
             name = self._ref(symbol)
-            lib = libs.get(_unq(_child(symbol, "lib_id")[1]))
+            lib = libs.get(_drawing_key(symbol))
             power = name.startswith("#")
             value = next((_unq(p[2]) for p in _children(symbol, "property") if _unq(p[1]) == "Value"), "")
             for number, point in self._symbol_pins(symbol, libs).items():
@@ -1138,10 +1164,119 @@ class Sheet:
         Upright parts get them to the right, reference above value; parts lying
         down get them above and below, centred.
         """
-        symbol, lib, spans = self._placed_symbol(ref)
+        self.tidy_all_fields([ref])
+
+    def tidy_all_fields(self, refs=None):
+        """tidy_fields for many parts at once, the sheet read once (5 Dec 2026: an imported sheet of
+        150 parts, one at a time, ran out of time). refs: every part on the sheet when None. Each
+        part's text is placed clear of what is already there, then counts as there for the next."""
+        root_now, spans_now = self._view()
+        libs_now = self._libs(root_now)
+        symbols_now = _children(root_now, "symbol")
+        if refs is None:
+            refs = sorted({self._ref(item) for item in symbols_now if not self._ref(item).startswith("#")})
+        for ref in refs:
+            if not any(self._ref(item) == ref for item in symbols_now):
+                raise self._missing(ref)
+        segments = [(a, b) for pts in self.wires() for a, b in zip(pts, pts[1:])]
+        label_boxes = []
+        for item in self.labels():
+            (lx, ly), w = item["at"], 1.27 * len(item["name"]) + 2.5
+            angle = 0
+            for node in root_now:
+                if _head(node) in ("label", "global_label", "hierarchical_label") and \
+                        _r(_child(node, "at")[1:3]) == item["at"]:
+                    at_node = _child(node, "at")
+                    angle = float(at_node[3]) if len(at_node) > 3 else 0
+            if angle == 180:
+                label_boxes.append((lx - w, ly - 1.2, lx, ly + 1.2))
+            elif angle == 90:
+                label_boxes.append((lx - 1.2, ly - w, lx + 1.2, ly))
+            elif angle == 270:
+                label_boxes.append((lx - 1.2, ly, lx + 1.2, ly + w))
+            else:
+                label_boxes.append((lx, ly - 1.2, lx + w, ly + 1.2))
+        bodies = self._scene()["parts"]
+        # Per symbol (by its place in the sheet): its pins, and its visible text as boxes.
+        pins_of, text_of, power_boxes = {}, {}, []
+        for index, other in enumerate(symbols_now):
+            name = self._ref(other)
+            pins_of[index] = set(self._symbol_pins(other, libs_now).values())
+            if name.startswith("#"):
+                ox, oy = _r(_child(other, "at")[1:3])
+                power_boxes.append((ox - 2.2, oy - 2.2, ox + 2.2, oy + 2.2))
+                # And its name where it is drawn (an imported GND's is 6.35 mm below it).
+                for prop in _children(other, "property"):
+                    pat = _child(prop, "at")
+                    if _unq(prop[1]) == "Value" and pat is not None and "hide yes" not in str(prop):
+                        vx, vy = float(pat[1]), float(pat[2])
+                        half = (0.9 * 1.27 * len(_unq(prop[2])) + 0.5) / 2
+                        power_boxes.append((vx - half, vy - 1.0, vx + half, vy + 1.0))
+                continue
+            # Other parts' visible reference and value text (16 Nov: C44 and C45 overlapped).
+            turned_other = (float(_child(other, "at")[3]) if len(_child(other, "at")) > 3 else 0.0) % 180
+            boxes_here = []
+            for prop in _children(other, "property"):
+                if _unq(prop[1]) not in ("Reference", "Value") or "hide yes" in str(prop):
+                    continue
+                pat = _child(prop, "at")
+                if pat is None:
+                    continue
+                px, py = float(pat[1]), float(pat[2])
+                pw = 0.9 * 1.27 * len(_unq(prop[2])) + 0.5
+                angle = ((float(pat[3]) if len(pat) > 3 else 0.0) + turned_other) % 180
+                text = str(prop)
+                if angle == 90:
+                    boxes_here.append((px - 1.0, py - pw / 2, px + 1.0, py + pw / 2))
+                elif "justify left" in text:
+                    boxes_here.append((px, py - 1.0, px + pw, py + 1.0))
+                elif "justify right" in text:
+                    boxes_here.append((px - pw, py - 1.0, px, py + 1.0))
+                else:
+                    boxes_here.append((px - pw / 2, py - 1.0, px + pw / 2, py + 1.0))
+            text_of[index] = boxes_here
+        placements = {}
+        for ref in refs:
+            index = next(i for i, item in enumerate(symbols_now) if self._ref(item) == ref)
+            symbol = symbols_now[index]
+            lib = libs_now.get(_drawing_key(symbol))
+            spots, chosen_boxes = self._field_spots(symbol, lib, ref, index, segments, label_boxes, bodies,
+                                                    pins_of, text_of, power_boxes)
+            placements[index] = spots
+            text_of[index] = chosen_boxes
+        # Written in one pass, last symbol first so the earlier spans stay right.
+        for index in sorted(placements, reverse=True):
+            symbol = symbols_now[index]
+            at = _child(symbol, "at")
+            start, end = spans_now[id(symbol)]
+            block = self.text[start:end]
+            for name, (x, y, justify) in placements[index].items():
+                match = _re.search(r'\(property "%s" ' % name, block)
+                if not match:
+                    continue
+                depth, cut = 0, match.start()
+                for cut in range(match.start(), len(block)):
+                    depth += {"(": 1, ")": -1}.get(block[cut], 0)
+                    if depth == 0:
+                        break
+                prop = block[match.start():cut + 1]
+                # KiCad turns a field with its part: on a part turned 90 or 270 the field's own
+                # angle is 90 for the text to read across (16 Nov: it ran down the wires).
+                turned = (float(at[3]) if len(at) > 3 else 0.0) % 180
+                prop = _re.sub(r'\(at [-\d.]+ [-\d.]+(?: [-\d.]+)?\)',
+                               "(at %g %g %g)" % (round(x, 2), round(y, 2), turned), prop, count=1)
+                prop = _re.sub(r'\s*\(justify [^)]*\)', "", prop)
+                if justify and "(effects" in prop:
+                    prop = prop.replace("(effects", "(effects (justify %s)" % justify, 1)
+                block = block[:match.start()] + prop + block[cut + 1:]
+            self.text = self.text[:start] + block + self.text[end:]
+
+    def _field_spots(self, symbol, lib, ref, index, segments, label_boxes, bodies, pins_of, text_of,
+                     power_boxes):
+        """Where one part's reference and value go, and the boxes they then take."""
         at, mirror = _child(symbol, "at"), _child(symbol, "mirror")
         outline = []
-        for part in _children(lib, "symbol"):
+        for part in _children(lib, "symbol") if lib is not None else ():
             outline += _lib_outline(part) + list(_lib_pins(part).values())
         placed = [_placed(at, mirror[1] if mirror else None, x, y) for x, y in outline] or [_r(at[1:3])]
         left, right = min(p[0] for p in placed), max(p[0] for p in placed)
@@ -1181,70 +1316,17 @@ class Sheet:
             options.append({"Reference": (cx, top - 1.27 - 2.54 * k, ""), "Value": (cx, top - 1.27 * k, "")})
             options.append({"Reference": (cx, bottom + 2.54 * k, ""), "Value": (cx, bottom + 2.54 * k + 2.54, "")})
         # The place where the text lands on the least: wiring, ports, labels, other parts'
-        # pins (16 Nov: sideways GND ports sat on a switch's reference and value).
-        root_now, _ = self._tree()
-        libs_now = self._libs(root_now)
-        own = set(self._symbol_pins(symbol, libs_now).values())
-        segments = [(a, b) for pts in self.wires() for a, b in zip(pts, pts[1:])]
-        boxes = []
-        for item in self.labels():
-            (lx, ly), w = item["at"], 1.27 * len(item["name"]) + 2.5
-            angle = 0
-            for node in root_now:
-                if _head(node) in ("label", "global_label", "hierarchical_label") and \
-                        _r(_child(node, "at")[1:3]) == item["at"]:
-                    at_node = _child(node, "at")
-                    angle = float(at_node[3]) if len(at_node) > 3 else 0
-            if angle == 180:
-                boxes.append((lx - w, ly - 1.2, lx, ly + 1.2))
-            elif angle == 90:
-                boxes.append((lx - 1.2, ly - w, lx + 1.2, ly))
-            elif angle == 270:
-                boxes.append((lx - 1.2, ly, lx + 1.2, ly + w))
-            else:
-                boxes.append((lx, ly - 1.2, lx + w, ly + 1.2))
-        # Other parts' bodies (16 Nov: C45's reference sat on C44, 5 mm above it).
-        boxes += [body for name, body in self._scene()["parts"] if name != ref]
-        mine = _unq(_child(symbol, "uuid")[1]) if _child(symbol, "uuid") else None
-        for other in _children(root_now, "symbol"):
-            # Its own text and pins are not in its way (a fresh parse: compared by uuid).
-            if (mine and _child(other, "uuid") and _unq(_child(other, "uuid")[1]) == mine) or \
-                    (not mine and self._ref(other) == ref):
+        # pins (16 Nov: sideways GND ports sat on a switch's reference and value), other parts'
+        # bodies (16 Nov: C45's reference sat on C44, 5 mm above it) and their text.
+        own = pins_of[index]
+        boxes = list(label_boxes) + [body for name, body in bodies if name != ref] + list(power_boxes)
+        for other, points in pins_of.items():
+            if other == index:
                 continue
-            for px, py in self._symbol_pins(other, libs_now).values():
-                if (px, py) not in own:
-                    boxes.append((px - 0.3, py - 0.3, px + 0.3, py + 0.3))
-            if self._ref(other).startswith("#"):
-                ox, oy = _r(_child(other, "at")[1:3])
-                boxes.append((ox - 2.2, oy - 2.2, ox + 2.2, oy + 2.2))
-                # And its name where it is drawn (an imported GND's is 6.35 mm below it).
-                for prop in _children(other, "property"):
-                    pat = _child(prop, "at")
-                    if _unq(prop[1]) == "Value" and pat is not None and "hide yes" not in str(prop):
-                        vx, vy = float(pat[1]), float(pat[2])
-                        half = (0.9 * 1.27 * len(_unq(prop[2])) + 0.5) / 2
-                        boxes.append((vx - half, vy - 1.0, vx + half, vy + 1.0))
-                continue
-            # Other parts' visible reference and value text (16 Nov: C44 and C45 overlapped).
-            turned_other = (float(_child(other, "at")[3]) if len(_child(other, "at")) > 3 else 0.0) % 180
-            for prop in _children(other, "property"):
-                if _unq(prop[1]) not in ("Reference", "Value") or "hide yes" in str(prop):
-                    continue
-                pat = _child(prop, "at")
-                if pat is None:
-                    continue
-                px, py = float(pat[1]), float(pat[2])
-                pw = 0.9 * 1.27 * len(_unq(prop[2])) + 0.5
-                angle = ((float(pat[3]) if len(pat) > 3 else 0.0) + turned_other) % 180
-                text = str(prop)
-                if angle == 90:
-                    boxes.append((px - 1.0, py - pw / 2, px + 1.0, py + pw / 2))
-                elif "justify left" in text:
-                    boxes.append((px, py - 1.0, px + pw, py + 1.0))
-                elif "justify right" in text:
-                    boxes.append((px - pw, py - 1.0, px, py + 1.0))
-                else:
-                    boxes.append((px - pw / 2, py - 1.0, px + pw / 2, py + 1.0))
+            boxes += [(px - 0.3, py - 0.3, px + 0.3, py + 0.3) for px, py in points if (px, py) not in own]
+        for other, texts in text_of.items():
+            if other != index:
+                boxes += texts
 
         def box(name, x, y, justify):
             w = width(name)
@@ -1265,36 +1347,17 @@ class Sheet:
                              and max(ay, by) >= y0 - 0.5 and min(ay, by) <= y1 + 0.5)
             return count
         # Fewest things touched; among equals, the order above, then the nearest.
-        scored = [(hits(option), index if index < 9 else 9 + abs(option["Value"][0] - cx) + abs(option["Value"][1] - cy),
-                   index) for index, option in enumerate(options)]
+        scored = [(hits(option), index_ if index_ < 9 else 9 + abs(option["Value"][0] - cx) + abs(option["Value"][1] - cy),
+                   index_) for index_, option in enumerate(options)]
         spots = options[min(scored)[2]]
-        symbol, lib, spans = self._placed_symbol(ref)
-        start, end = spans[id(symbol)]
-        block = self.text[start:end]
-        for name, (x, y, justify) in spots.items():
-            match = _re.search(r'\(property "%s" ' % name, block)
-            if not match:
-                continue
-            depth, index = 0, match.start()
-            for index in range(match.start(), len(block)):
-                depth += {"(": 1, ")": -1}.get(block[index], 0)
-                if depth == 0:
-                    break
-            prop = block[match.start():index + 1]
-            # KiCad turns a field with its part: on a part turned 90 or 270 the field's own
-            # angle is 90 for the text to read across (16 Nov: it ran down the wires).
-            turned = (float(at[3]) if len(at) > 3 else 0.0) % 180
-            prop = _re.sub(r'\(at [-\d.]+ [-\d.]+(?: [-\d.]+)?\)',
-                           "(at %g %g %g)" % (round(x, 2), round(y, 2), turned), prop, count=1)
-            prop = _re.sub(r'\s*\(justify [^)]*\)', "", prop)
-            if justify and "(effects" in prop:
-                prop = prop.replace("(effects", "(effects (justify %s)" % justify, 1)
-            block = block[:match.start()] + prop + block[index + 1:]
-        self.text = self.text[:start] + block + self.text[end:]
+        hidden = {_unq(p[1]) for p in _children(symbol, "property") if "hide yes" in str(p)}
+        taken = [box(name, x, y, justify) for name, (x, y, justify) in spots.items()
+                 if name in props and name not in hidden]
+        return spots, taken
 
     def symbol(self, ref):
         """One symbol by reference, as symbols() gives it."""
-        for item in self.symbols():
+        for item in self.symbols(only=ref):
             if item["ref"] == ref:
                 return item
         raise self._missing(ref)
@@ -1585,23 +1648,31 @@ class Sheet:
             counts["bus_entry"] = len(loose)
         return counts
 
-    def swap_symbol(self, ref, lib_id, value=None, footprint=None, at=None, rotation=None):
+    def swap_symbol(self, ref, lib_id, value=None, footprint=None, at=None, rotation=None, uuid=None):
         """Change a symbol to another library symbol (named in the edit's symbols), in its place.
 
         Keeps its reference, fields and instances. Returns the old pin points
-        that no new pin now lands on, to wire or tidy.
+        that no new pin now lands on, to wire or tidy. uuid picks one unit of a part drawn in
+        several (symbols() gives each its uuid); otherwise the first with that reference.
         """
         if footprint and "/" in footprint and ":" not in footprint:
             footprint = footprint.replace("/", ":", 1)
-        if lib_id not in _LIBRARY_SYMBOLS and lib_id not in self._libs(self._tree()[0]):
+        if lib_id not in _LIBRARY_SYMBOLS and lib_id not in self._libs(self._view()[0]):
             raise KeyError("name %s in the edit's symbols so the tool copies it in" % lib_id)
-        before = self.symbol(ref)["pins"]
+        def mine(item):
+            return item["uuid"] == uuid if uuid else True
+        before = next(item for item in self.symbols(only=ref) if mine(item))["pins"]
         self._ensure_lib(lib_id)
-        root, spans = self._tree()
-        symbol = [s for s in _children(root, "symbol") if self._ref(s) == ref][0]
+        root, spans = self._view()
+        symbol = [s for s in _children(root, "symbol") if self._ref(s) == ref
+                  and (not uuid or (_child(s, "uuid") and _unq(_child(s, "uuid")[1]) == uuid))][0]
         start, end = spans[id(symbol)]
         block = self.text[start:end]
         block = block.replace('(lib_id %s)' % _child(symbol, "lib_id")[1], '(lib_id %s)' % _q(lib_id), 1)
+        # An imported symbol can name its drawing with lib_name, which KiCad uses before lib_id:
+        # left in place, the swapped symbol kept its old drawing (P0026: 30 Altium capacitors and
+        # resistors, ":Cap ceramic_2").
+        block = _re.sub(r'\n[ \t]*\(lib_name "(?:[^"\\]|\\.)*"\)', '', block, count=1)
         old_at = _child(symbol, "at")
         if at is not None or rotation is not None:
             x, y = at if at is not None else (float(old_at[1]), float(old_at[2]))
@@ -1618,7 +1689,7 @@ class Sheet:
         # The new part's own fields, from its library part: an assembler builds from these
         # (16 Nov: swapped switches still named the old PE42462 MPN, LCSC number and
         # datasheet). The old part's identity fields go; its reference stays.
-        library_fields = {_unq(p[1]): _unq(p[2]) for p in _children(self._libs(self._tree()[0])[lib_id], "property")}
+        library_fields = {_unq(p[1]): _unq(p[2]) for p in _children(self._libs(self._view()[0])[lib_id], "property")}
         kept = ("Reference", "Value", "Footprint")
         for name, start_at, end_at in reversed(_top_properties(block)):
             if name not in kept and name not in library_fields:
@@ -1641,7 +1712,7 @@ class Sheet:
                 block = (block[:where] + '\n\t\t(property "%s" %s\n\t\t\t(at %s %s 0)\n\t\t\t(hide yes)\n'
                          '\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n\t\t\t\t)\n\t\t\t)\n\t\t)'
                          % (name, _q(text), at_now.group(1), at_now.group(2)) + block[where:])
-        lib = self._libs(self._tree()[0])[lib_id]
+        lib = self._libs(self._view()[0])[lib_id]
         numbers = sorted({n for part in _children(lib, "symbol") for n in _lib_pins(part)},
                          key=lambda n: (len(n), n))
         block = _re.sub(r'\n\s*\(pin "[^"]*"\s*\(uuid "[^"]*"\)\s*\)', "", block)
@@ -1650,11 +1721,147 @@ class Sheet:
         where = where if where >= 0 else block.rfind(")")
         block = block[:where] + pins + block[where:]
         self.text = self.text[:start] + block + self.text[end:]
-        after = set(self.symbol(ref)["pins"].values())
+        after = set(next(item for item in self.symbols(only=ref) if mine(item))["pins"].values())
         return sorted(set(before.values()) - after)
 
+    def format_import(self, font="Roboto",
+                      layout="${FIREFLI_KICAD_LIB}/templates/ALX-Precision-A3.kicad_wks"):
+        """An imported sheet put in FireFli's format, changing no connection (Friedl, 5 Dec 2026):
+        the client's own frame and title block, drawn as lines and text along the page edges and
+        in the bottom-right corner, come off and what they said goes into the KiCad title block;
+        every text in the FireFli font; every part's value shown, as the import showed it (an
+        Altium value shown through its own field, ALTIUM_VALUE, becomes the value); the project
+        takes FireFli's title block template, by path, so a change to it reaches every project;
+        a page smaller than A3 becomes A3. Returns what came off; under_title_block lists the
+        parts the block covers. Then tidy_fields each part."""
+        paper = _child(self._tree()[0], "paper")
+        size = _paper_size([_unq(item) for item in paper[1:]]) if paper else None
+        if not size:
+            raise ValueError("this sheet has no paper size")
+        width, height = size
+        cache = _re.search(r"\n\t\(lib_symbols\n.*?\n\t\)(?=\n)", self.text, _re.S)
+        head, body = (self.text[:cache.end()], self.text[cache.end():]) if cache else ("", self.text)
+
+        # The client's title block: where its template fields (${TITLE}, ${DOC_NO_BOM}) are, or
+        # else the bottom-right corner.
+        fields_at = [(float(x), float(y)) for x, y in _re.findall(
+            r'\n\t\(text "\$\{[^}"]+\}"\n\t\t\(exclude_from_sim \w+\)\n\t\t\(at ([-\d.]+) ([-\d.]+)', body)]
+        # Only the bottom-right quarter holds a title block; a field elsewhere is not one.
+        fields_at = [(x, y) for x, y in fields_at if x > width / 2 and y > height * 0.75]
+        if len(fields_at) >= 3:
+            box = (min(x for x, _ in fields_at) - 30, min(y for _, y in fields_at) - 12, width + 1, height + 1)
+        else:
+            box = (width - 115, height - 35, width + 1, height + 1)
+
+        def framed(points):
+            # Along the page edges, or in the client's title block.
+            edge = all(x < 8 or x > width - 8 or y < 17 or y > height - 8 for x, y in points)
+            corner = all(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in points)
+            return edge or corner
+        removed = []
+
+        def frame_item(match):
+            item = match.group(0)
+            points = [(float(x), float(y)) for x, y in _re.findall(r"\((?:xy|at) ([-\d.]+) ([-\d.]+)", item)[:40]]
+            if points and framed(points):
+                said = _re.match(r"\n\t\(text \"((?:[^\"\\]|\\.)*)\"", item)
+                if said and said.group(1).strip():
+                    removed.append(said.group(1).strip())
+                return ""
+            return item
+        body = _re.sub(r"\n\t\((?:text |polyline\n|image\n).*?\n\t\)(?=\n)", frame_item, body, flags=_re.S)
+        # The client's revision goes in FireFli's block. Its other words are returned for his
+        # report: FireFli's comment lines each mean one thing (project, drawn, checked...).
+        revision = next((t for t in removed if _re.fullmatch(r"\d+(?:\.\w+)?", t) and "." in t), None)
+        block = _re.search(r"\n\t\(title_block\n.*?\n\t\)", body, _re.S)
+        fields = ["\t\t(rev %s)" % _q(revision)] if revision else []
+        if fields:
+            old = block.group(0) if block else ""
+            kept = [line for line in old.split("\n")[2:-1]
+                    if not line.strip().startswith("(rev")] if old else []
+            new = "\n\t(title_block\n" + "\n".join(kept + fields) + "\n\t)"
+            if block:
+                body = body.replace(old, new, 1)
+            else:
+                # No title block yet: it goes after the paper size, which is before the cache.
+                at = _re.search(r"\n\t\(paper [^\n]*\)", head)
+                if at:
+                    head = head[:at.end()] + new + head[at.end():]
+                else:
+                    at = _re.search(r"\n\t\(paper [^\n]*\)", body)
+                    body = body[:at.end()] + new + body[at.end():] if at else body
+        # Every text in the FireFli font, outside the library cache.
+        body = _re.sub(r"\(font\n(\s*)(?!\(face)", lambda m: "(font\n%s(face %s)\n%s" % (m.group(1), _q(font), m.group(1)), body)
+        body = _re.sub(r"\(font \((?!face)", "(font (face %s) (" % _q(font), body)
+        self.text = head + body
+        # Every part's value shown, as the import showed it.
+        root, spans = self._view()
+        for symbol in reversed(_children(root, "symbol")):
+            ref = self._ref(symbol)
+            if not ref or ref.startswith("#"):
+                continue
+            start, end = spans[id(symbol)]
+            part = self.text[start:end]
+            props = {_unq(p[1]): _unq(p[2]) for p in _children(symbol, "property")}
+            value = props.get("Value", "")
+            named = _re.fullmatch(r"\$\{(\w+)\}", value)
+            if named and props.get(named.group(1)):
+                part = _re.sub(r'\(property "Value" "(?:[^"\\]|\\.)*"', lambda m: '(property "Value" %s' % _q(props[named.group(1)]), part, count=1)
+                part = _re.sub(r'\n\t\t\(property "%s" .*?\n\t\t\)' % _re.escape(named.group(1)), "", part, count=1, flags=_re.S)
+            # The client's other fields shown on the sheet (a 16v rating) are kept in the part,
+            # not drawn: only the reference and value are.
+            def hide_extra(match):
+                field = match.group(0)
+                if _re.match(r'\n\t\t\(property "(?:Reference|Value)"', field) or "(hide yes)" in field:
+                    return field
+                return field.replace("\n\t\t\t(at ", "\n\t\t\t(hide yes)\n\t\t\t(at ", 1) \
+                    if "\n\t\t\t(at " in field else field
+            part = _re.sub(r'\n\t\t\(property "(?:[^"\\]|\\.)*" .*?\n\t\t\)', hide_extra, part, flags=_re.S)
+            shown = _re.search(r'\(property "Value" .*?\n\t\t\)', part, _re.S)
+            if shown:
+                part = (part[:shown.start()] + _re.sub(r"\n\s*\(hide yes\)", "", shown.group(0), count=1)
+                        + part[shown.end():])
+            self.text = self.text[:start] + part + self.text[end:]
+        # His standard page is A3 landscape (SCHEMATIC_STANDARD.md). A smaller page grows to it:
+        # its drawing stays top left, clear of the title block. A bigger one keeps its size.
+        if width <= 297 and height <= 297 and width * height < 420 * 297:
+            self.text = _re.sub(r'\(paper "[^"]*"(?: [^)]*)?\)', '(paper "A3")', self.text, count=1)
+            width, height = 420.0, 297.0
+        # Parts under FireFli's title block (180 x 53 mm inside the 10 mm margin, bottom right):
+        # listed for the layout, never moved here.
+        left, top = width - 10 - 180, height - 10 - 53
+        self.under_title_block = sorted({ref for ref, box in self._scene()["parts"]
+                                         if box[2] > left and box[3] > top})
+        path = _os.path.splitext(BOARD_PATH)[0] + ".kicad_pro"
+        if layout and _os.path.isfile(path):
+            with open(path) as handle:
+                settings = _json.load(handle)
+            settings.setdefault("schematic", {})["page_layout_descr_file"] = layout
+            with open(path, "w") as handle:
+                handle.write(_json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+        return removed
+
+    def leave_out_of_bom(self, ref):
+        """Mark a symbol as not a part: out of the BOM and the placement file, kept on the sheet and
+        the board with its connections (a hole or a test pad; Friedl, 4 Dec 2026)."""
+        root, spans = self._view()
+        found = [s for s in _children(root, "symbol") if self._ref(s) == ref]
+        if not found:
+            raise self._missing(ref)
+        for unit in range(len(found)):
+            root, spans = self._view()
+            symbol = [s for s in _children(root, "symbol") if self._ref(s) == ref][unit]
+            start, end = spans[id(symbol)]
+            block = self.text[start:end]
+            if _re.search(r"\(in_bom (?:yes|no)\)", block):
+                block = _re.sub(r"\(in_bom (?:yes|no)\)", "(in_bom no)", block, count=1)
+            else:
+                where = block.index("(uuid ") if "(uuid " in block else block.index("(property")
+                block = block[:where] + "(in_bom no)\n\t\t" + block[where:]
+            self.text = self.text[:start] + block + self.text[end:]
+
     def _ensure_lib(self, lib_id):
-        root, spans = self._tree()
+        root, spans = self._view()
         if lib_id in self._libs(root):
             if lib_id not in _LIBRARY_SYMBOLS:
                 return
@@ -1665,7 +1872,7 @@ class Sheet:
             if stored:
                 first, last = spans[id(stored[0])]
                 self.text = self.text[:first] + self.text[last:]
-                root, spans = self._tree()
+                root, spans = self._view()
         block = _LIBRARY_SYMBOLS[lib_id]
         if "(extends" in block:
             raise ValueError("%s came without the symbol it extends; name it as LIBRARY:NAME from his "
@@ -2009,8 +2216,7 @@ def _upright(s, name):
         raise ValueError("no library definition for " + ref)
     if not _orientation(symbol, lib, ref, net):
         return {"changed": False, "rewire": {}}
-    lib_id = _unq(_child(symbol, "lib_id")[1])
-    before = s._symbol_pins(symbol, {lib_id: lib})
+    before = s._symbol_pins(symbol, {_drawing_key(symbol): lib})
     at, mirror = _child(symbol, "at"), _child(symbol, "mirror")
     axis = mirror[1] if mirror else None
     start, end = spans[id(symbol)]
@@ -2029,7 +2235,7 @@ def _upright(s, name):
         symbol.remove(mirror)
     if new_axis:
         symbol.insert(symbol.index(at) + 1, ["mirror", new_axis])
-    after = s._symbol_pins(symbol, {lib_id: lib})
+    after = s._symbol_pins(symbol, {_drawing_key(symbol): lib})
     scene = s._scene()
     terminals = ({p for pin, p, _, _ in scene["pins"] if pin.rsplit(".", 1)[0] != ref}
                  | {item["at"] for item in scene["labels"]} | scene["ports_and_dots"])
@@ -2317,7 +2523,7 @@ def place_design_block(sheet, library_block, at, ref_map=None):
             continue
         ref = sheet._ref(item)
         key = template_keys[id(item)]
-        lib = _unq(_child(item, "lib_id")[1])
+        lib = _drawing_key(item)
         if key in ref_map:
             twin = existing[ref_map[key]]
             first, last = spans[id(twin)]
@@ -2802,7 +3008,7 @@ def _transfer_region(src, dst, old_path, new_path, selected, crossing):
         if _head(item) == "symbol":
             ref = src._ref(item)
             moved.append(ref)
-            lib = _unq(_child(item, "lib_id")[1])
+            lib = _drawing_key(item)
             if lib in dest_libs and dest_libs[lib] != source_libs[lib]:
                 raise ValueError("different cached definitions of " + lib)
             if lib not in dest_libs:
@@ -2823,7 +3029,7 @@ def _transfer_region(src, dst, old_path, new_path, selected, crossing):
     return {"references": moved, "items": len(blocks), "crossings": crossing}
 
 
-def split_sheet(source_file, region, new_name, new_file, keep="remaining"):
+def split_sheet(source_file, region, new_name, new_file, keep="remaining", at=None):
     """Split one unique sheet instance and save both files.
 
     The region is [x0, y0, x1, y1] in mm. With keep="remaining", the new
@@ -2869,12 +3075,148 @@ def split_sheet(source_file, region, new_name, new_file, keep="remaining"):
     interface = {_unq(pin[1]) for pin in _children(source_symbol, "pin")} if source_symbol else set()
     if any(_head(item) == "hierarchical_label" and _unq(item[1]) in interface for item, _ in selected):
         raise ValueError("split would move a hierarchical label away from its parent sheet pin")
-    dst, block, new_path = _prepare_sheet(parent, paths, pages, new_name, new_file, template=root)
+    # A place for the new page's box is on the parent's own drawing only.
+    dst, block, new_path = _prepare_sheet(parent, paths, pages, new_name, new_file,
+                                          at=at if parent is src else None, template=root)
     report = _transfer_region(src, dst, old_path, new_path, selected, crossings)
     _save_new_sheet(parent, dst, block)
     if src is not parent:
         src.save()
     return report
+
+
+def _angle_towards(a, b):
+    """A label's angle at a whose text runs from a towards b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    if abs(dx) >= abs(dy):
+        return 0 if dx >= 0 else 180
+    return 270 if dy > 0 else 90
+
+
+def _grid(value, step=1.27):
+    return round(round(value / step) * step, 4)
+
+
+def move_section(source_file, region, new_name, new_file):
+    """A section of a sheet moved to a page of its own, joined back by labels (Friedl, 5 Dec
+    2026: refactor an import by moving circuit sections to new pages, as in Altium).
+
+    region is [x0, y0, x1, y1] in mm on source_file: everything wholly inside moves to the new
+    page new_file (new_name), drawn from its top left; the page is A3 when the section fits.
+    A wire cut by the region's edge ends there on both pages in a global label named after its
+    net (its label or power symbol on either side, else new_name and a number); a local label
+    used on both sides becomes global. The new page's box goes where the section was.
+    Declare {"nets_renamed": new_name, "reason": ...} in the intent: names may change, every
+    connection is still checked. Returns references, items, joined (label names) and left
+    (what could not be joined: a part across the edge, or a wire through it without an end
+    inside; move the region and try again)."""
+    x0, y0, x1, y1 = min(region[0], region[2]), min(region[1], region[3]), max(region[0], region[2]), max(region[1], region[3])
+    area = [x0, y0, x1, y1]
+    src = sheet(source_file)
+    _, crossings = _region(src, area)
+    # Drawing lines and notes across the edge stay where they are; parts and buses cannot be cut.
+    stuck = [c for c in crossings if c["kind"] in ("symbol", "bus", "bus_entry", "sheet")]
+    if stuck:
+        raise ValueError("these cross the region's edge and cannot be cut: %s; move the edge clear of them"
+                         % ", ".join(sorted({c["kind"] for c in stuck})))
+    # Net names for the cut wires, read before anything moves: a label or power symbol on the
+    # wire's wiring, inside or out.
+    root, _ = src._tree()
+    named_at = {}
+    for label in src.labels():
+        named_at.setdefault(label["at"], label["name"])
+    libs = src._libs(root)
+    for symbol in _children(root, "symbol"):
+        if src._ref(symbol).startswith("#"):
+            value = next((_unq(p[2]) for p in _children(symbol, "property") if _unq(p[1]) == "Value"), "")
+            for point in src._symbol_pins(symbol, libs).values():
+                if value and "FLG" not in src._ref(symbol):
+                    named_at.setdefault(point, value)
+    cuts, names, used, left = [], {}, set(), []
+    for crossing in crossings:
+        if crossing["kind"] != "wire":
+            continue
+        a, b = (_r(point) for point in crossing["points"][:2])
+        inside = [q for q in (a, b) if Sheet._inside(q, area)]
+        if len(inside) != 1 or len(crossing["points"]) != 2:
+            left.append({"wire": [a, b]})
+            continue
+        end_in = inside[0]
+        end_out = b if end_in == a else a
+        # Where the wire meets the edge, on the grid and on the wire.
+        if end_in[0] == end_out[0]:
+            edge = y0 if end_out[1] < y0 else y1
+            cut = (end_in[0], _grid(edge))
+        elif end_in[1] == end_out[1]:
+            edge = x0 if end_out[0] < x0 else x1
+            cut = (_grid(edge), end_in[1])
+        else:
+            left.append({"wire": [a, b]})
+            continue
+        if cut in (end_in, end_out):
+            cut = end_in
+        group, _ = src._wired_to(end_out)
+        key = frozenset(group)
+        if key not in names:
+            ends = {q for pts in group for q in pts}
+            inner, _ = src._wired_to(end_in)
+            ends |= {q for pts in inner for q in pts}
+            found = sorted({named_at[q] for q in ends if q in named_at})
+            if found:
+                names[key] = found[0]
+            else:
+                number = 1
+                while "%s_%d" % (new_name.upper().replace(" ", "_"), number) in used:
+                    number += 1
+                names[key] = "%s_%d" % (new_name.upper().replace(" ", "_"), number)
+            used.add(names[key])
+        cuts.append((a, b, end_in, end_out, cut, names[key]))
+    shared = sorted({c["name"] for c in crossings if c["kind"] == "shared local label"})
+    report = split_sheet(source_file, area, new_name, new_file, at=(_grid(x0), _grid(y0)))
+    src, dst = sheet(source_file), sheet(new_file)
+    for a, b, end_in, end_out, cut, name in cuts:
+        root, spans = src._tree()
+        wire = next(w for w in _children(root, "wire")
+                    if {_r((p[1], p[2])) for p in _children(_child(w, "pts"), "xy")} == {a, b})
+        src._cut([spans[id(wire)]])
+        if cut != end_out:
+            src.add_wire(end_out, cut)
+        src.add_label(name, cut, _angle_towards(cut, end_in), kind="global_label")
+        if cut != end_in:
+            dst.add_wire(cut, end_in)
+        dst.add_label(name, cut, _angle_towards(cut, end_out), kind="global_label")
+    for name in shared:
+        for page in (src, dst):
+            # Moved blocks keep the text as cut, without its leading tab.
+            page.text = _re.sub(r'\n(\t*)\(label %s(\s)' % _re.escape(_q(name)),
+                                lambda m: '\n%s(global_label %s%s(shape passive)%s' % (
+                                    m.group(1), _q(name), m.group(2), m.group(2)),
+                                page.text)
+    # The new page drawn from its top left, on the grid, on A3 when it fits.
+    dx, dy = _grid(25.4 - x0), _grid(25.4 - y0)
+    tree, spans = dst._tree()
+    cache_end = spans[id(_child(tree, "lib_symbols"))][1]
+    head, body = dst.text[:cache_end], dst.text[cache_end:]
+    body = _re.sub(r"\((at|xy|start|mid|end|center) ([-\d.]+) ([-\d.]+)",
+                   lambda m: "(%s %s %s" % (m.group(1), _r_text(float(m.group(2)) + dx), _r_text(float(m.group(3)) + dy)),
+                   body)
+    # A3 with FireFli's title block (180 x 53 mm, bottom right, 10 mm margins).
+    w, h = x1 - x0, y1 - y0
+    if (25.4 + w <= 410 and 25.4 + h <= 297 - 63) or (25.4 + w <= 420 - 190 and 25.4 + h <= 287):
+        head = _re.sub(r'\(paper "[^"]*"(?: [^)]*)?\)', '(paper "A3")', head, count=1)
+    # The source page's title block (its revision) on the new page too.
+    block = _re.search(r"\n\t\(title_block\n.*?\n\t\)", src.text, _re.S)
+    if block and "(title_block" not in head:
+        head = _re.sub(r'(\(paper "[^"]*"(?: [^)]*)?\))', lambda m: m.group(1) + block.group(0), head, count=1)
+    dst.text = head + body
+    dst.save()
+    src.save()
+    report.update(joined=sorted({name for *_, name in cuts}), shared_labels_made_global=shared, left=left)
+    return report
+
+
+def _r_text(value):
+    return ("%.4f" % value).rstrip("0").rstrip(".")
 
 
 def copy_layout(file, ref_map, area, offset, target_area=None):
@@ -2918,6 +3260,175 @@ def copy_layout(file, ref_map, area, offset, target_area=None):
         s._append(block)
     s.save()
     return {"references": dict(ref_map), "items": len(blocks)}
+
+def restore_parts(refs):
+    """Put parts back as an earlier version of the project drew them: each symbol with the
+    wires, junctions, labels, power symbols and no-connect marks joined to its pins on that
+    sheet, into the same sheet of this copy, where they were. Name the earlier version in the
+    edit (earlier: a backup or history folder of the project). Items already there are kept,
+    not doubled; power symbols get free #PWR/#FLG references. Refuses a reference still in the
+    copy and a part that would sit on another. Save is done; returns {sheet: {parts, items}}.
+    1 Dec 2026: putting SW3 back took 160 reads of old sheet files."""
+    import uuid as _uid
+    if not _EARLIER_SHEETS:
+        raise ValueError("name the earlier version in the edit (earlier: its folder) so the tool copies it in")
+    refs = [refs] if isinstance(refs, str) else list(refs)
+    present = {item["ref"] for name in sheets() for item in sheet(name).symbols()}
+    still = sorted(set(refs) & present)
+    if still:
+        raise ValueError("%s already in this copy; restore_parts only puts back what is gone" % ", ".join(still))
+    taken = {r for r in present if r.startswith("#")}
+    found, report = set(), {}
+    for name, text in sorted(_EARLIER_SHEETS.items()):
+        old = Sheet.__new__(Sheet)
+        old.path, old.text = _os.path.join(_os.path.dirname(BOARD_PATH), name), text
+        root, spans = old._tree()
+        libs = old._libs(root)
+        items = [(item, _geometry(item, old, libs)) for item in root if isinstance(item, list)
+                 and _head(item) in ("symbol", "wire", "junction", "no_connect", "label", "global_label",
+                                     "hierarchical_label")]
+        start = [(item, points) for item, points in items if _head(item) == "symbol" and old._ref(item) in refs]
+        if not start:
+            continue
+        if not _os.path.isfile(old.path):
+            raise ValueError("%s is not a sheet of this copy" % name)
+        chosen = {id(item) for item, _ in start}
+        frontier = {p for _, points in start for p in points[1:]}
+        pins = set(frontier)
+        # Wiring that reaches another part is that part's, as the sheet is now, not this one's.
+        others = {q for item, points in items if _head(item) == "symbol" and id(item) not in chosen
+                  and not old._ref(item).startswith("#") for q in points[1:]}
+        wires = []
+        grew = True
+        while grew:
+            grew = False
+            for item, points in items:
+                if id(item) in chosen or not points:
+                    continue
+                kind = _head(item)
+                if kind == "wire":
+                    segs = list(zip(points, points[1:]))
+                    if any(_on(q, a, b) for q in others for a, b in segs):
+                        continue
+                    hit = (any(_on(q, a, b) for q in frontier for a, b in segs)
+                           or any(_on(q, a, b) for q in (points[0], points[-1]) for w in wires for a, b in w))
+                    if hit:
+                        chosen.add(id(item)); wires.append(segs); frontier |= {points[0], points[-1]}; grew = True
+                elif kind == "symbol":
+                    power = old._ref(item).startswith("#")
+                    if power and any(q in frontier or any(_on(q, a, b) for w in wires for a, b in w)
+                                     for q in points[1:]):
+                        chosen.add(id(item)); frontier |= set(points[1:]); grew = True
+                elif kind == "no_connect":
+                    if points[0] in pins:
+                        chosen.add(id(item)); grew = True
+                elif points[0] in frontier or any(_on(points[0], a, b) for w in wires for a, b in w):
+                    chosen.add(id(item)); grew = True
+        # Trim what now leads nowhere: a wire end joined to nothing kept goes, until none is left.
+        kept = {id(item): (item, points) for item, points in items if id(item) in chosen}
+        trimmed = True
+        while trimmed:
+            trimmed = False
+            ends = set(pins)
+            segs = {}
+            for key, (item, points) in kept.items():
+                if _head(item) == "wire":
+                    segs[key] = list(zip(points, points[1:]))
+                elif _head(item) == "symbol" and old._ref(item).startswith("#"):
+                    ends |= set(points[1:])
+                elif _head(item) in ("label", "global_label", "hierarchical_label"):
+                    ends.add(points[0])
+            for key, own in segs.items():
+                if any(e not in ends and not any(_on(e, a, b) for k, w in segs.items() if k != key for a, b in w)
+                       for e in (own[0][0], own[-1][1])):
+                    del kept[key]
+                    trimmed = True
+                    break
+        segs = [w for w in (list(zip(p, p[1:])) for item, p in kept.values() if _head(item) == "wire")]
+        def joined(q):
+            return q in pins or any(_on(q, a, b) for w in segs for a, b in w)
+        chosen = {key for key, (item, points) in kept.items()
+                  if _head(item) in ("wire", "no_connect")
+                  or (_head(item) == "symbol" and not old._ref(item).startswith("#"))
+                  or (_head(item) == "symbol" and any(joined(q) for q in points[1:]))
+                  or (_head(item) not in ("symbol", "wire", "no_connect") and joined(points[0]))}
+        here = sheet(name)
+        hr, hspans = here._tree()
+        hlibs = here._libs(hr)
+        existing = {(_head(item), tuple(sorted(_geometry(item, here, hlibs)))) for item in hr if isinstance(item, list)}
+        imports, blocks, parts, labels_added = {}, [], [], []
+        # Instances point at this sheet as the design is now: the earlier version may predate a
+        # hierarchy (16 Nov P0009 backup), so its path and project name are not reused.
+        sibling = next((n for n in _children(hr, "symbol") if _child(n, "instances")), None)
+        if sibling is None:
+            raise ValueError("%s has no placed symbol to take its instance path from" % name)
+        project_node = _child(_child(sibling, "instances"), "project")
+        path_node = _child(project_node, "path")
+        here_project, here_path = project_node[1], path_node[1]
+        for item, points in items:
+            if id(item) not in chosen:
+                continue
+            kind = _head(item)
+            if (kind, tuple(sorted(points))) in existing and kind != "symbol":
+                continue
+            block = old.text[spans[id(item)][0]:spans[id(item)][1]]
+            if kind == "symbol":
+                ref = old._ref(item)
+                # The drawing it is drawn from: lib_name first, as KiCad reads it (PR #259 review).
+                lib = _drawing_key(item)
+                entries = [n for n in _walk(_child(item, "instances") or []) if _head(n) == "path"]
+                if len(entries) != 1:
+                    raise ValueError("%s has %d instances in the earlier version; restore_parts takes one" % (ref, len(entries)))
+                block = _re.sub(r'(\(project\s+)"(?:[^"\\]|\\.)*"', lambda m: m[1] + here_project, block, count=1)
+                block = _re.sub(r'(\(path\s+)"[^"]*"', lambda m: m[1] + here_path, block, count=1)
+                if lib not in hlibs and lib not in imports:
+                    imports[lib] = old._libs(root)[lib]
+                if ref.startswith("#"):
+                    if (kind, tuple(sorted(points))) in existing:
+                        continue
+                    prefix = _re.match(r"#[A-Za-z]+", ref).group(0)
+                    number = 1
+                    while "%s%02d" % (prefix, number) in taken:
+                        number += 1
+                    fresh = "%s%02d" % (prefix, number)
+                    taken.add(fresh)
+                    block = block.replace('"%s"' % ref, '"%s"' % fresh)
+                    block = _re.sub(r'\(uuid "[^"]+"\)', lambda m: '(uuid "%s")' % _uid.uuid4(), block)
+                else:
+                    parts.append(ref)
+                    found.add(ref)
+            else:
+                block = _re.sub(r'\(uuid "[^"]+"\)', lambda m: '(uuid "%s")' % _uid.uuid4(), block)
+                if kind in ("label", "global_label", "hierarchical_label"):
+                    labels_added.append(_unq(item[1]))
+            blocks.append(block)
+        if imports:
+            end = hspans[id(_child(hr, "lib_symbols"))][1] - 1
+            here.text = here.text[:end] + "\n".join(map(_sexp, imports.values())) + here.text[end:]
+        before = dict(here._scene()["parts"])
+        for block in blocks:
+            here._append("\t" + block)
+        scene = here._scene()["parts"]
+        for ref in parts:
+            body = [b for n, b in scene if n == ref]
+            for other, (x0, y0, x1, y1) in before.items():
+                if body and max(x0, body[0][0]) < min(x1, body[0][2]) and max(y0, body[0][1]) < min(y1, body[0][3]):
+                    raise ValueError("%s would sit on %s, which is there now; nothing was saved" % (ref, other))
+        here.save()
+        report[name] = {"parts": parts, "items": len(blocks)}
+        names_now = set()
+        for other in sheets():
+            names_now |= {l["name"] for l in sheet(other).labels()} if other != name else set()
+        names_now |= {l["name"] for l in here.labels()} - set(labels_added)
+        lonely = sorted(set(labels_added) - names_now)
+        if lonely:
+            # 1 Dec: an older version named the DISC line Charger_DISC; nothing now does.
+            report[name]["labels_nothing_else_uses"] = lonely
+    missing = sorted(set(refs) - found)
+    if missing:
+        raise ValueError("%s not in the earlier version's sheets (%s)" % (", ".join(missing), ", ".join(sorted(_EARLIER_SHEETS))))
+    return report
+
 
 def help(name):
     """Return any helper's full docstring by name ("split_sheet", "Sheet.add_wire", "add_teardrops").

@@ -136,7 +136,7 @@ def validate_postconditions(value):
               'set': ('kind', 'ids', 'to')}
     if not isinstance(value, list):
         raise ChangeError('intent must be a list')
-    declarations = {'label_net': set(), 'orientation': set()}
+    declarations = {'label_net': set(), 'orientation': set(), 'nets_renamed': set()}
     for i, item in enumerate(value, 1):
         exception = next((key for key in declarations if isinstance(item, dict) and key in item), None)
         if exception is not None:
@@ -187,8 +187,9 @@ def board_state(index):
             pad_nets(index))
 
 
-def unmet(postconditions, before, after):
-    """Verify part transitions and the complete partition of pins into nets."""
+def unmet(postconditions, before, after, renamed=False):
+    """Verify part transitions and the complete partition of pins into nets. renamed: a section
+    moved to a page of its own may rename its nets; every pin keeps the same companions."""
     old_parts, old = before
     parts, nets = after
     problems, declared, free = [], set(), set()
@@ -211,11 +212,11 @@ def unmet(postconditions, before, after):
     for ref in sorted((old_parts.keys() | parts.keys()) - declared):
         if old_parts.get(ref) != parts.get(ref):
             problems.append(f'undeclared part {ref}: {old_parts.get(ref, "absent")} -> {parts.get(ref, "absent")}')
-    problems.extend(_unasked(postconditions, old, nets, free))
+    problems.extend(_unasked(postconditions, old, nets, free, renamed))
     return problems
 
 
-def _unasked(postconditions, before, after, free):
+def _unasked(postconditions, before, after, free, renamed=False):
     """Rebuild expected pin groups from old nets, declared detachments and joins."""
     parent = {}
 
@@ -292,7 +293,7 @@ def _unasked(postconditions, before, after, free):
                 problems.append(f'{pin} gained {_pins_text(got - want, after)}')
             if want - got:
                 problems.append(f'{pin} lost {_pins_text(want - got, before)}')
-        elif (pin in before and before[pin] != after[pin] and find(pin) not in labelled_groups
+        elif (not renamed and pin in before and before[pin] != after[pin] and find(pin) not in labelled_groups
               and not (find(pin) in wired and after[pin] in old_names.get(find(pin), ()))
               and pin not in detached and not (before[pin].startswith(('Net-', 'unconnected-'))
                                                and after[pin].startswith(('Net-', 'unconnected-')))):

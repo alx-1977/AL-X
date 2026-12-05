@@ -14,8 +14,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from alx.providers.kicad import _placed_extent  # noqa: E402
 from alx.providers.kicad_models import (  # noqa: E402
-    body_boxes, box_step, check_deck, model_placement, package_files, spice_models, step_extent, with_model,
+    check_deck, model_placement, package_files, plain_boxes, spice_models, step_extent, with_model,
 )
+from support import maker_step  # noqa: E402
 
 NGSPICE = shutil.which("ngspice") or "/opt/homebrew/bin/ngspice"
 LEGACY = '''(module "X" (layer F.Cu)
@@ -29,11 +30,20 @@ LEGACY = '''(module "X" (layer F.Cu)
 
 
 class ModelTests(unittest.TestCase):
-    def test_a_generated_body_has_the_datasheet_size(self) -> None:
-        step = box_step("T", body_boxes({"body": [2.0, 3.0], "height": 0.75}, [(-1.2, -0.2, -0.8, 0.2)]))
-        self.assertTrue(step.startswith(b"ISO-10303-21;"))
-        self.assertEqual(step_extent(step), ((-1.2, -1.5, 0.0), (1.0, 1.5, 0.75)))
-        self.assertEqual(step.count(b"MANIFOLD_SOLID_BREP"), 2)
+    def test_a_new_model_replaces_one_written_on_one_line(self) -> None:
+        # 1 Dec: the one-line model of 687124182122 was kept beside the new one.
+        footprint = ('(footprint "A"\n\t(layer "F.Cu")\n\t(model "old (1).step" (offset (xyz 0 0 0)) '
+                     '(scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))\n)\n')
+        text = with_model(footprint, "new.step")
+        self.assertEqual(text.count("(model "), 1)
+        self.assertIn('(model "new.step"', text)
+        self.assertEqual(text.count("("), text.count(")"))
+
+    def test_a_box_is_not_a_model(self) -> None:
+        # The back-hinge FPC came in as one box (1 Dec 2026); a maker's model has curved faces.
+        self.assertTrue(plain_boxes(maker_step(2.0, 3.0, 0.75, curved=False)))
+        self.assertFalse(plain_boxes(maker_step(2.0, 3.0, 0.75)))
+        self.assertEqual(step_extent(maker_step(2.0, 3.0, 0.75)), ((-1.0, -1.5, 0.0), (1.0, 1.5, 0.75)))
 
     def test_a_samacsys_placement_stands_the_model_up_on_the_board(self) -> None:
         offset, rotate = model_placement(LEGACY)

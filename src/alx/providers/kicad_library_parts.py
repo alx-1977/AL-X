@@ -18,6 +18,38 @@ import json
 import re
 
 FIELDS = ("Reference", "Value", "Footprint", "Datasheet", "Description", "Manufacturer", "MPN", "LCSC")
+# The fields a FireFli part must have filled before it is complete (D-085, library first).
+REQUIRED_FIELDS = ("MPN", "Manufacturer", "Datasheet", "LCSC")
+# LIBRARY:NAME, as KiCad names a symbol or footprint in a library.
+LIBRARY_ID = re.compile(r"[^/\\:]+:[^/\\:]+")
+
+
+def ref_order(ref: str):
+    """A reference's sort key: its letters, then its number as a number (R2 before R10)."""
+    match = re.fullmatch(r"([A-Za-z_#]*)(\d*)(.*)", ref)
+    prefix, number, rest = match.groups() if match else (ref, "", "")
+    return (prefix, int(number) if number else -1, rest)
+
+
+def is_library_id(name: object) -> bool:
+    """Whether a name is a library part or footprint as LIBRARY:NAME."""
+    return bool(LIBRARY_ID.fullmatch(str(name or "")))
+
+
+def is_firefli(lib_id: str) -> bool:
+    """Whether a symbol or footprint is one of the FireFli library's."""
+    return str(lib_id or "").startswith("FireFli_")
+
+
+def is_power_ref(ref: str) -> bool:
+    """Whether a reference is a power symbol or flag (#PWR, #FLG), not a part."""
+    return str(ref or "").startswith("#")
+
+
+def jlc_label(library: object) -> str:
+    """JLC's library type of a listing, as the FireFli catalogue writes it: Basic, Preferred or
+    Extended (JLC's own data says base, basic or preferred)."""
+    return {"base": "Basic", "basic": "Basic", "preferred": "Preferred"}.get(str(library or "").lower(), "Extended")
 
 
 def part_name(mpn: str) -> str:
@@ -48,4 +80,5 @@ def with_catalogue_row(csv_text: str, values: dict[str, str]) -> str:
     return out.getvalue()
 
 
-__all__ = ["FIELDS", "part_name", "with_catalogue_row", "with_symbol"]
+__all__ = ["FIELDS", "LIBRARY_ID", "REQUIRED_FIELDS", "is_firefli", "is_library_id", "is_power_ref", "jlc_label",
+           "part_name", "ref_order", "with_catalogue_row", "with_symbol"]

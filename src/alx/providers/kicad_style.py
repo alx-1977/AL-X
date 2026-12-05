@@ -6,6 +6,7 @@ import json
 from alx.providers.kicad_schematic_helpers import (
     GRID_SUFFIX, orientation_findings, paper_size, placed_point, point_on_segment as _on, segment_groups,
 )
+from alx.providers.kicad_library_parts import is_power_ref
 
 
 def _first(node, key):
@@ -70,7 +71,7 @@ def violations(path):
         if point in nc:
             continue
         if len(names) > 1:
-            kind = 'power symbol on pin' if any(n.startswith('#') for n in names) else 'pin-to-pin'
+            kind = 'power symbol on pin' if any(is_power_ref(n) for n in names) else 'pin-to-pin'
         elif point not in ends:
             kind = 'pin on middle of a wire' if on_middle(point) else 'pin not wired'
         else:
@@ -236,7 +237,7 @@ def placement_warnings(path):
     root = sexpr(path.read_text())
     parts = [(next(p.children[2] for p in node.named('property') if p.children[1] == 'Reference'),
               _point(_first(node, 'at'))) for node in root.named('symbol')]
-    parts = [(ref, p) for ref, p in parts if not ref.startswith('#')]
+    parts = [(ref, p) for ref, p in parts if not is_power_ref(ref)]
     tables = defaultdict(list)
     bounds = _grid_bounds(path)
     warnings = set()

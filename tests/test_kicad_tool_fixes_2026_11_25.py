@@ -102,7 +102,7 @@ class RoutingAdded(unittest.TestCase):
 
     def test_a_keepout_changed_after_his_approval_needs_it_again(self) -> None:
         # Review of #257: an antenna clearance shrunk after he approved the board was written back unseen.
-        from alx.providers.kicad_steps import STEPS, fingerprints, original_of, ready, step_status
+        from alx.providers.kicad_steps import STEPS, fingerprints, original_of, step_status
         keepout = (' (zone (net 0) (net_name "") (layers "F.Cu") (uuid "k") (name "AE1 clearance")'
                    ' (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed)'
                    ' (footprints allowed)) (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))')
@@ -121,11 +121,11 @@ class RoutingAdded(unittest.TestCase):
             self.assertIn(step_status(original, legacy, seen)["placement"], ("approved", "unchanged"))
             board.write_text(BOARD % (TRACK % "1" + keepout.replace("(xy 5 5) (xy 0 5)", "(xy 2 2) (xy 0 2)")))
             shrunk = fingerprints(here, "b.kicad_pcb")
-            # Moved after his approval: shown again with the routing for his sign-off (D-082b).
+            # Moved after his approval: no longer what he approved, so the change order, built from
+            # the copy as he is shown it, carries it (D-085).
             for records in (approvals, legacy):
                 status = step_status(original, records, shrunk)
                 self.assertIn(status["placement"], ("adjusted", "needs_approval"))
-                self.assertFalse(ready(status, "routing"), status)
 
 
     def test_an_older_copy_with_keepouts_still_takes_routing(self) -> None:
@@ -188,11 +188,15 @@ class Datasheets(unittest.TestCase):
         self.assertEqual(len(asked), 2)  # token and query, once
 
 
-def test_find_part_is_asked_afresh_because_the_library_grows_during_a_job():
-    # Review of #247: a cached "not found" told her to make a part she had just added.
-    from alx.specialists.board_agent import _read_key
-    assert _read_key("kicad", {"action": "find_part", "query": "74LVC1G123"}) is None
-    assert _read_key("kicad", {"action": "fetch_datasheet", "part": "74LVC1G123"}) is not None
+def test_find_part_is_asked_afresh_once_the_library_changes():
+    # Review of #247: a cached "not found" told her to make a part she had just added. P0026 rerun
+    # (4 Dec 2026): 45 repeat searches. A search is kept until a library action, which forgets it.
+    from alx.specialists.board_agent import LIBRARY_ACTIONS, _library_read, _read_key
+    key = _read_key("kicad", {"action": "find_part", "query": "74LVC1G123"})
+    assert key is not None and _library_read(key)
+    assert {"add_part", "add_passive", "save_library", "take_import_parts"} <= set(LIBRARY_ACTIONS)
+    datasheet = _read_key("kicad", {"action": "fetch_datasheet", "part": "74LVC1G123"})
+    assert datasheet is not None and not _library_read(datasheet)
 
 
 

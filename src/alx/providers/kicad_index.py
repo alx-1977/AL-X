@@ -15,6 +15,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
+from alx.providers.kicad_library_parts import is_power_ref
 
 # Bumped whenever an object gains or changes a property, so a kept index of an older shape is
 # never used (18 Nov review: text angle was added while step-2 indexes of the same bytes remained).
@@ -226,7 +227,7 @@ def net_groups(index: Mapping[str, Any], with_parts: bool = False):
     parts with a connected pad (a logo or a '#' item is not a part)."""
     groups: dict[str, set] = {}
     for o in index["objects"]:
-        if o["kind"] == "pad" and o["ref"] and not o["ref"].startswith("#") and o["net"]:
+        if o["kind"] == "pad" and o["ref"] and not is_power_ref(o["ref"]) and o["net"]:
             groups.setdefault(o["net"], set()).add((o["ref"], o["number"]))
     joined = {frozenset(nodes) for nodes in groups.values() if len(nodes) > 1}
     if with_parts:

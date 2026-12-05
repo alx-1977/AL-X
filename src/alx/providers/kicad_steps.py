@@ -1,10 +1,11 @@
-"""Board work in Friedl's order (D-082): schematic, placement, routing, then write-back.
+"""Board work in Friedl's order (D-082, as amended by D-085): schematic, placement, routing,
+then one change order and write-back.
 
 Mechanics only. Each step is a fingerprint of what Friedl looks at in it: the
-schematic files, where every part sits, and the copper. A step he has not
-changed needs no approval; a changed one needs his, and an approval holds only
-while that step and every step before it are as he saw them. Nothing here
-reads his words or decides what a change means.
+schematic files, where every part sits, and the copper. A changed schematic needs
+his approval before the board changes, and a moved placement before copper is
+added; the routing goes to him in the change order. Nothing here reads his words
+or decides what a change means.
 """
 from __future__ import annotations
 
@@ -135,7 +136,10 @@ def original_of(steps: dict) -> dict:
 
 
 def step_status(original: dict, approvals: dict, current: dict) -> dict:
-    """Each step: unchanged, approved, or needs_approval; a step needs every one before it."""
+    """Each step as it stands against his original: the schematic unchanged, approved or
+    needs_approval; the placement unchanged, approved, adjusted (moved since his approval),
+    needs_approval or waiting (on the schematic); the routing unchanged or changed, for the
+    change order (D-085)."""
     # Records from before #257 counted keepouts as routing, and placement as footprints only. Such a
     # placement stands only while the keepouts are as his original had them, or as a record saw them
     # (review of #257: tracks added later must not undo it).
@@ -152,40 +156,32 @@ def step_status(original: dict, approvals: dict, current: dict) -> dict:
             name == 'routing' and stored == current.get('routing_with_keepouts')) or (
             name == 'placement' and bool(legacy) and stored == current.get('placement_footprints')))
 
-    status, earlier_ok = {}, True
-    for index, step in enumerate(STEPS):
-        record = approvals.get(step) or {}
-        held = all(same(name, record.get(name)) for name in STEPS[:index + 1])
-        later = approvals.get('routing') or {}
-        if same(step, original.get(step)):
-            state = 'unchanged'
-        elif held and record:
-            state = 'approved'
-        elif (step == 'placement' and later and all(same(name, later.get(name))
-                                                      for name in ('schematic', 'placement'))):
-            # His routing approval saw the placement as it now is.
-            state = 'approved'
-        elif step == 'placement' and record and same('schematic', record.get('schematic')):
-            # Parts nudged after he approved the placement, while routing (17 Nov: C1 moved 0.2 mm
-            # for Würth's gap, and he was asked three times, blind). Shown with the routed board.
-            state = 'adjusted'
-        else:
-            state = 'needs_approval'
-        covered = all(same(name, later.get(name)) for name in ('schematic', 'placement'))
-        placed = approvals.get('placement') or {}
-        if step == 'routing' and state == 'unchanged' and not covered and (
-                status.get('placement') == 'adjusted' or approvals.get('routing_due')
-                # Moved since his placement approval, even back to where it started (19 Nov recheck).
-                or (placed and placed.get('placement') != current['placement'])):
-            # D-082b: a part nudged after his placement approval is covered by his routing sign-off,
-            # so the routing is shown and approved again even if no copper changed (18 Nov review:
-            # an adjusted placement reached write-back with no sign-off of it at all).
-            state = 'needs_approval'
-        if not earlier_ok and state != 'unchanged':
-            # A changed step cannot stand on an earlier one he has not seen.
-            state = 'waiting'
-        status[step] = state
-        earlier_ok = earlier_ok and state in ('unchanged', 'approved', 'adjusted')
+    # Three stops (Friedl, 30 Nov): the schematic before the board changes, the placement before
+    # copper is added, and the change order before anything is written. The routing goes to him
+    # in the change order.
+    status = {}
+    record = approvals.get('schematic') or {}
+    placed = approvals.get('placement') or {}
+    later = approvals.get('routing') or {}
+    if same('schematic', original.get('schematic')):
+        status['schematic'] = 'unchanged'
+    elif any(same('schematic', r.get('schematic')) for r in (record, placed, later) if r):
+        status['schematic'] = 'approved'
+    else:
+        status['schematic'] = 'needs_approval'
+    schematic_ok = status['schematic'] != 'needs_approval'
+    if same('placement', original.get('placement')):
+        status['placement'] = 'unchanged'
+    elif any(r and same('schematic', r.get('schematic')) and same('placement', r.get('placement'))
+             for r in (placed, later)):
+        status['placement'] = 'approved'
+    elif placed and same('schematic', placed.get('schematic')):
+        # Parts nudged after he approved the placement, while routing (17 Nov: C1 moved 0.2 mm
+        # for Würth's gap); shown to him with the rest in the change order.
+        status['placement'] = 'adjusted'
+    else:
+        status['placement'] = 'needs_approval' if schematic_ok else 'waiting'
+    status['routing'] = 'unchanged' if same('routing', original.get('routing')) else 'changed'
     return status
 
 
@@ -208,8 +204,8 @@ def his_own_steps(approvals: dict, before: dict, after: dict) -> dict:
 
 
 def ready(status: dict, step: str) -> bool:
-    """Every step up to and including this one is unchanged or approved."""
-    return all(status[name] in ('unchanged', 'approved', 'adjusted') for name in STEPS[:STEPS.index(step) + 1])
+    """Nothing up to and including this step is waiting for his approval."""
+    return all(status[name] not in ('needs_approval', 'waiting') for name in STEPS[:STEPS.index(step) + 1])
 
 
 def edit_refusal(before: dict, after: dict, original: dict, approvals: dict):
@@ -224,9 +220,8 @@ def edit_refusal(before: dict, after: dict, original: dict, approvals: dict):
     added -= Counter(after.get('rule_areas') or {}) - Counter(before.get('rule_areas') or {})
     removed = Counter(before['copper']) - Counter(after['copper'])
     if added and not ready(status, 'placement'):
-        return {'needs': 'schematic' if not ready(status, 'schematic') else 'placement',
-                'detail': 'new copper before Friedl approved the %s' % (
-                    'schematic' if not ready(status, 'schematic') else 'placement'),
+        needs = 'schematic' if not ready(status, 'schematic') else 'placement'
+        return {'needs': needs, 'detail': 'new copper before Friedl approved the %s' % needs,
                 'copper_added': sum(added.values()), 'steps': status}
     if (after['placement'] != before['placement'] or removed) and not ready(status, 'schematic'):
         return {'needs': 'schematic', 'detail': 'the board changed before Friedl approved the schematic',

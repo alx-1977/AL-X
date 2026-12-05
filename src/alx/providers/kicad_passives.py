@@ -7,25 +7,33 @@ Here that is mechanical:
 - jlc_candidates lists the capacitors JLC stocks for a value and size, under Friedl's
   brand rule (Taiyo Yuden for X5R/X7R, YAGEO CC for C0G), from the library's local copy
   of JLC's catalogue. Which one to use is AL/X's choice (Law 2).
-- generator_entry and with_entry add the chosen part to generator/capacitors.py and its
-  LCSC number to generator/lcsc.csv, where the generator reads them, so the next build
-  keeps it.
+- capacitor_entry, resistor_entry and with_entry add a part to its generator, from its data
+  as looked up on its JLC listing and datasheet, and with_lcsc_row its LCSC number to
+  generator/lcsc.csv, where the generator reads them, so the next build keeps it.
 
-Part numbers are decoded from the makers' own numbering: Taiyo Yuden's (UMK105B7104KV-F:
-50 V, 0402, X7R, 100 nF, ±10 %, 0.5 mm) and YAGEO's CC series (CC0402JRNPO9BN101: 0402,
-±5 %, C0G, 50 V, 100 pF).
+decode reads the makers' numbering only to search his ranges in the catalogue (Taiyo
+Yuden's UMK105B7104KV-F, YAGEO's CC0402JRNPO9BN101). A part is never added from its
+decoded number: on 4 Dec 2026 a Taiyo Yuden numbering it did not know (MSASH31...) left
+the job with no way to add a part Friedl had looked up himself.
 """
 from __future__ import annotations
 
 import csv
+import math
 import io
 import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from alx.providers.kicad_library_parts import jlc_label
 
 # Sizes the generator has footprints for (generator/capacitors.py FOOTPRINTS).
-TAIYO_SIZE = {'105': '0402', '107': '0603', '212': '0805', '325': '1210', '432': '1812'}
+# The capacitor sizes the FireFli library has footprints for, by Taiyo Yuden's size code, and
+# every chip size's metric name. The one place they are listed: find_part, add_passive and
+# the part-number decoder all read these (P0026 rerun: 1206 was added to one of four copies).
+TAIYO_SIZE = {'105': '0402', '107': '0603', '212': '0805', '316': '1206', '325': '1210', '432': '1812'}
+CHIP_METRIC = {'0201': '0603', '0402': '1005', '0603': '1608', '0805': '2012', '1206': '3216', '1210': '3225',
+               '1812': '4532', '2010': '5025', '2512': '6332'}
 TAIYO_VOLTS = {'A': 4.0, 'J': 6.3, 'L': 10.0, 'E': 16.0, 'T': 25.0, 'G': 35.0, 'U': 50.0, 'H': 100.0}
 TAIYO_DIELECTRIC = {'BJ': 'X5R', 'B7': 'X7R'}
 TAIYO_TOLERANCE = {'J': '±5%', 'K': '±10%', 'M': '±20%'}
@@ -38,8 +46,9 @@ YAGEO_THICKNESS = {'0402': '0.5 mm', '0603': '0.8 mm'}
 ENOUGH_STOCK = 1000
 CACHE = Path('cache') / 'jlc-parts.sqlite3'   # inside the FireFli library, made by generator/lookup_lcsc.py
 
-_TAIYO = re.compile(r'^([AJLETGUH])MK(105|107|212|325|432)([A-Z]?)(BJ|B7)(\d{3}|\d?R\d+)([JKM])([A-Z])')
-_YAGEO = re.compile(r'^CC(0402|0603|0805|1210|1812)([BCDFGJK])[RK]NPO([056789AB])B[NB](\d{3}|\d?R\d+)$')
+_TAIYO = re.compile(r'^([AJLETGUH])MK(%s)([A-Z]?)(BJ|B7)(\d{3}|\d?R\d+)([JKM])([A-Z])' % '|'.join(TAIYO_SIZE))
+_YAGEO = re.compile(r'^CC(%s)([BCDFGJK])[RK]NPO([056789AB])B[NB](\d{3}|\d?R\d+)$'
+                    % '|'.join(sorted(set(TAIYO_SIZE.values()))))
 
 
 def picofarads(code: str) -> float:
@@ -86,10 +95,6 @@ def decode(mpn: str) -> dict | None:
     return None
 
 
-def _jlc_label(library: str | None) -> str:
-    return {'base': 'Basic', 'basic': 'Basic', 'preferred': 'Preferred'}.get(str(library or '').lower(), 'Extended')
-
-
 def catalogue_date(cache: Path) -> str:
     return datetime.fromtimestamp(cache.stat().st_mtime, tz=timezone.utc).date().isoformat()
 
@@ -120,7 +125,7 @@ def jlc_candidates(cache: Path, pf: float, size: str, limit: int = 12) -> list[d
                     continue
                 best = found.get(part['mpn'])
                 if best is None or stock > best['stock']:
-                    found[part['mpn']] = dict(part, lcsc=lcsc, jlc_library=_jlc_label(library), stock=int(stock))
+                    found[part['mpn']] = dict(part, lcsc=lcsc, jlc_library=jlc_label(library), stock=int(stock))
     finally:
         connection.close()
     order = {'C0G': 0, 'X7R': 1, 'X5R': 2}
@@ -144,47 +149,98 @@ def jlc_listing(cache: Path, mpn: str, manufacturer: str) -> dict | None:
         rows = stocked
     if len(rows) != 1:
         return None
-    return {'lcsc': rows[0][0], 'jlc_library': _jlc_label(rows[0][2]), 'stock': int(rows[0][3] or 0)}
+    return {'lcsc': rows[0][0], 'jlc_library': jlc_label(rows[0][2]), 'stock': int(rows[0][3] or 0)}
 
 
-def generator_entry(part: dict, lcsc: str) -> str:
-    """The line generator/capacitors.py lists the part with, in its own style."""
-    if part['manufacturer'] == 'Taiyo Yuden':
-        return '    taiyo(%r, %r, %r, %r, %r, %r, %r, %r),\n' % (
-            part['mpn'], part['size'], part['value'], part['capacitance'], part['tolerance'],
-            part['voltage'], part['dielectric'], part['thickness'])
-    if part['voltage'] == '50 V':
-        return '    yageo(%r, %r, %r, %r, %r, %r, %r),\n' % (
-            part['mpn'], lcsc, part['size'], part['value'], part['capacitance'], part['tolerance'],
-            part['thickness'])
-    return ('    Part(%r, "YAGEO", %r, %r, %r, %r, %r, "C0G", %r,\n'
-            '         "https://www.lcsc.com/datasheet/%s.pdf"),\n') % (
-        part['mpn'], part['size'], part['value'], part['capacitance'], part['tolerance'],
-        part['voltage'], part['thickness'], lcsc)
+# The dielectrics a ceramic capacitor's datasheet names.
+DIELECTRICS = ('C0G', 'X5R', 'X7R', 'X7S', 'X6S', 'X8R', 'Y5V')
+CAPACITOR_FIELDS = ('mpn', 'manufacturer', 'size', 'value', 'capacitance', 'tolerance', 'voltage', 'dielectric',
+                    'datasheet', 'lcsc')
+RESISTOR_FIELDS = ('mpn', 'manufacturer', 'size', 'value', 'resistance', 'tolerance', 'power', 'voltage',
+                   'datasheet', 'lcsc')
 
 
-# Where each maker's parts end in the generator's PARTS list.
-_TAIYO_END = '    # YAGEO C0G\n'
+def capacitor_entry(part: dict) -> str:
+    """The line generator/capacitors.py lists a capacitor with: its data as looked up from its JLC
+    listing and datasheet, nothing deduced from its part number (Friedl, 4 Dec 2026)."""
+    return '    Part(%r, %r, %r, %r, %r, %r, %r, %r, %r,\n         %r),\n' % (
+        part['mpn'], part['manufacturer'], part['size'], part['value'], part['capacitance'], part['tolerance'],
+        part['voltage'], part['dielectric'], part.get('thickness') or '', part['datasheet'])
+
+
+def resistor_entry(part: dict) -> str:
+    """The entry generator/resistors.py lists a resistor with, from its looked-up data."""
+    description = part.get('description') or '%s chip resistor, %s %s, %s, %s, %s (%s metric)' % (
+        part['manufacturer'], part['resistance'], part['tolerance'], part['power'], part['voltage'], part['size'],
+        CHIP_METRIC[part['size']])
+    return ('        dict(row(mpn=%r, size=%r, value=%r, resistance=%r,\n'
+            '                 description=%r,\n'
+            '                 series=%r, datasheet=%r, tolerance=%r, tcr=%r,\n'
+            '                 rating=Rating(%r, %r, %r), keywords=%r),\n'
+            '             Manufacturer=%r),\n') % (
+        part['mpn'], part['size'], part['value'], part['resistance'], description, part.get('series') or '',
+        part['datasheet'], part['tolerance'], part.get('tcr') or '', part['power'], part['voltage'],
+        part.get('overload') or '', 'R resistor %s %s %s' % (part['size'], part['manufacturer'], part['mpn']),
+        part['manufacturer'])
+
+
+# Where a looked-up part is added: the end of the capacitors' PARTS, the end of the resistors' single rows.
 _PARTS_END = ')\n\nLCSC = lcsc()\n'
+_SINGLE_END = '    ]\n\n\ndef rows() -> list[dict[str, str]]:'
 
 
-def with_entry(source: str, part: dict, lcsc: str) -> str:
-    """generator/capacitors.py with the part added at the end of its maker's group."""
-    if re.search(r'["\']%s["\']' % re.escape(part['mpn']), source):
-        raise ValueError('%s is already in generator/capacitors.py' % part['mpn'])
-    anchor = _TAIYO_END if part['manufacturer'] == 'Taiyo Yuden' else _PARTS_END
+def with_entry(source: str, mpn: str, entry: str, kind: str) -> str:
+    """The library generator's source with one part's entry added where its kind's list ends."""
+    if re.search(r'["\']%s["\']' % re.escape(mpn), source):
+        raise ValueError('%s is already in the library generator' % mpn)
+    anchor = _PARTS_END if kind == 'capacitor' else _SINGLE_END
     if source.count(anchor) != 1:
-        raise ValueError('generator/capacitors.py has changed shape: no single %r to add before' % anchor.strip())
-    return source.replace(anchor, generator_entry(part, lcsc) + anchor, 1)
+        raise ValueError('the library generator has changed shape: no single place to add a %s' % kind)
+    return source.replace(anchor, entry + anchor, 1)
+
+
+def with_size(source: str, kind: str, size: str, land: dict, body: dict, land_source: str) -> str:
+    """The generator's source with a chip size it lacks: its footprint, from the maker's
+    recommended land pattern as looked up in the datasheet (A overall, B gap, C pad length,
+    D pad width, mm) and the body, beside the sizes already there, and its metric name. The
+    courtyard is the larger of land and body plus 0.2 mm each side, as the existing sizes are."""
+    metric = CHIP_METRIC[size]
+    a, b, c, d = (float(land[key]) for key in ('A', 'B', 'C', 'D'))
+    length, width, height = (float(body[key]) for key in ('length', 'width', 'height'))
+    if not (a > b > 0 and c > 0 and d > 0 and abs(b + 2 * c - a) <= 0.05 and min(length, width, height) > 0):
+        raise ValueError('the land pattern does not add up: A (%s) must be B (%s) plus twice C (%s), all in mm'
+                         % (a, b, c))
+    letter, word = ('C', 'Capacitor') if kind == 'capacitor' else ('R', 'Resistor')
+    courtyard = (math.ceil((max(a, length) / 2 + 0.2) * 20) / 20, math.ceil((max(d, width) / 2 + 0.2) * 20) / 20)
+    entry = ('    "%s": Chip(\n        "%s_%s_%sMetric",\n        %r,\n        "%s %s %s", (%s, %s, %s), '
+             '(%s, %s, %s, %s), (%s, %s),\n        f"{MODEL_ROOT}/%s_%s_%sMetric.step"),\n') % (
+        size, letter, size, metric,
+        '%s SMD %s (%s Metric), land pattern from %s (A %s B %s C %s D %s mm), body %sx%sx%s mm' % (
+            word, size, metric, land_source, a, b, c, d, length, width, height),
+        word.lower(), size, metric, length, width, height, a, b, c, d, courtyard[0], courtyard[1],
+        letter, size, metric)
+    found = re.search(r'\nFOOTPRINTS = \{\n.*?\n\}\n', source, re.S)
+    table = re.search(r'\nMETRIC = \{[^}\n]*\}\n', source)
+    if found is None or table is None:
+        raise ValueError('the library generator has changed shape: no FOOTPRINTS or METRIC table')
+    if re.search(r'\n    "%s": Chip\(' % size, found.group(0)):
+        raise ValueError('the generator already has a %s footprint' % size)
+    source = source[:found.end() - 2] + entry + source[found.end() - 2:]
+    table = re.search(r'\nMETRIC = \{[^}\n]*\}\n', source)
+    return source[:table.end() - 2] + ', "%s": "%s"' % (size, metric) + source[table.end() - 2:]
 
 
 def with_lcsc_row(table: str, mpn: str, lcsc: str, library: str) -> str:
     """generator/lcsc.csv with the part's LCSC number and JLC library type."""
-    if any(row.get('MPN') == mpn for row in csv.DictReader(io.StringIO(table))):
-        raise ValueError('%s is already in generator/lcsc.csv' % mpn)
+    listed = [row for row in csv.DictReader(io.StringIO(table)) if row.get('MPN') == mpn]
+    if listed and listed[0].get('LCSC') == lcsc:
+        return table  # looked up before the part was added
+    if listed:
+        raise ValueError('generator/lcsc.csv lists %s as %s, not %s' % (mpn, listed[0].get('LCSC'), lcsc))
     out = io.StringIO()
     csv.writer(out, lineterminator='\n').writerow([mpn, lcsc, library, ''])
     return (table if table.endswith('\n') else table + '\n') + out.getvalue()
 
 
-__all__ = ['catalogue_date', 'decode', 'jlc_candidates', 'jlc_listing', 'with_entry', 'with_lcsc_row']
+__all__ = ['CAPACITOR_FIELDS', 'DIELECTRICS', 'RESISTOR_FIELDS', 'capacitor_entry', 'catalogue_date', 'decode',
+           'jlc_candidates', 'jlc_listing', 'resistor_entry', 'with_entry', 'with_lcsc_row', 'with_size']

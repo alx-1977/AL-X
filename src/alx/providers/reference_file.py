@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 import os
 import stat
 import sys
@@ -262,7 +263,7 @@ def read_reference(arguments, *, roots=None, protected=True):
         raise ReferenceError('arguments_unusable')
     facts = facts_at(arguments, offset, roots, protected)
     # Only text and PDFs continue from an offset; elsewhere it would silently be ignored.
-    if offset and facts['kind'] not in ('text', 'altium_project', 'pdf'):
+    if offset and facts['kind'] not in ('text', 'altium_project', 'pdf', 'folder'):
         raise ReferenceError('arguments_unusable')
     return facts
 
@@ -273,23 +274,34 @@ def facts_at(arguments, offset, roots, protected):
     if path.name.endswith('.icloud') or (not path.exists() and placeholder.is_file()):
         return {'kind': 'not_downloaded', 'path': str(path)}
     if path.is_dir():
-        entries = []
-        truncated = False
-        scanned = 0
+        # Sorted, filtered by match and paged by offset (2 Dec 2026: her datasheet folder holds 386
+        # files and she could see only the first page of them, unsorted, with no way on).
+        wanted = re.sub(r'[^0-9a-z]', '', str(arguments.get('match') or '').casefold())
+        names, scanned, too_many = [], 0, False
         for child in path.iterdir():
             scanned += 1
-            if scanned > 2000:
-                truncated = True
+            if scanned > 5000:
+                too_many = True
                 break
+            if wanted and wanted not in re.sub(r'[^0-9a-z]', '', child.name.casefold()):
+                continue
+            names.append(child)
+        names.sort(key=lambda child: child.name.casefold())
+        entries = []
+        for child in names[offset:]:
             if len(entries) >= MAX_ENTRIES:
-                truncated = True
                 break
             try:
                 safe = reference_path(child, roots=roots, protected=protected)
             except ReferenceError:
                 continue
             entries.append({'name': child.name, 'kind': 'folder' if safe.is_dir() else 'file'})
-        return dict(kind='folder', entries=entries, truncated=truncated)
+        shown_to = offset + len(entries)
+        out = dict(kind='folder', entries=entries, truncated=too_many or shown_to < len(names),
+                   total=len(names))
+        if shown_to < len(names):
+            out['next_offset'] = shown_to
+        return out
     trusted = None if protected else next((r for r in roots or () if path.is_relative_to(r)), None)
     data = read_bytes(path, trusted)
     if path.suffix.casefold() == '.zip':

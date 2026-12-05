@@ -2,6 +2,9 @@
 from dataclasses import replace
 from enum import Enum
 
+from collections.abc import Mapping
+
+from alx.contracts.kicad import CATEGORIES as PART_CATEGORIES, KINDS as PIN_KINDS, NEXT_STEPS, SPECS as RATING_SPECS
 from alx.contracts import (
     CapabilityDefinition, CapabilityResult, CapabilityResultState,
     SideEffect, StructuredSchema, ValueKind,
@@ -38,7 +41,8 @@ FAILURES = ('arguments_unusable', 'path_denied', 'unsupported_project', 'invalid
             'script_failed', 'export_would_overwrite', 'rename_ambiguous', 'unsupported_file',
             'project_too_large', 'evidence_full', 'verification_failed', 'unavailable')
 FAILURES += ('engine_unavailable', 'engine_timeout', 'engine_failed', 'step_not_approved',
-             'schematic_board_differ', 'board_not_clean', 'change_unmet', 'library_parts_required')
+             'schematic_board_differ', 'board_not_clean', 'change_unmet', 'library_parts_required',
+             'change_order_required', 'library_part_incomplete', 'import_needs_friedl', 'library_first')
 
 MAP = StructuredSchema(ValueKind.OBJECT)
 SECTION = obj({'before': S, 'after': S, 'changed': B, 'truncated': B})
@@ -73,7 +77,7 @@ REFERENCE = obj({'kind': S, 'path': S, 'text': S, 'truncated': B, 'entry': S,
     'pages': array(obj({'page': I, 'text': S, 'truncated': B})),
     'documents': array(S), 'streams': array(S), 'board_records_decoded': B,
     'entries': array(obj({'name': S, 'kind': S, 'bytes': I}, ('name',))),
-    'facts_held': MAP, 'hint': S}, ('kind',))
+    'facts_held': MAP, 'hint': S, 'total': I}, ('kind',))
 
 ENDPOINT = obj({'reference': S, 'pad': S, 'x_mm': N, 'y_mm': N, 'layer': S}, ())
 PORT = obj({'id': S, 'start': ENDPOINT, 'end': ENDPOINT})
@@ -87,6 +91,13 @@ TUNING = obj({'components': array(obj({'reference': S, 'values': array(N),
                                      ('reference', 'values', 'tolerance_fraction'))),
               'targets': array(TARGET), 'tie_margin': N})
 
+# What a check of a copy returns; library: the parts not on FireFli library parts (D-085).
+_CHECKED_FIELDS = {'work_copy_id': S, 'work_copy_revision': S,
+                   'custom_rule_citations': RULE_CITATIONS, 'work_copy_tainted': B, 'baseline_eligible': B,
+                   'totals': TOTALS, 'violations': array(GROUP), 'unconnected_items': array(GROUP),
+                   'schematic_parity': array(GROUP), 'erc': ERC, 'layout_rules': LAYOUT_RULES,
+                   'compared_to_original': MAP, 'errors_to_show': ERRORS}
+CHECKED = obj({**_CHECKED_FIELDS, 'library': MAP, 'fitted_not_as_drawn': MAP}, tuple(_CHECKED_FIELDS))
 _ACTION_DEFINITIONS = (
     CapabilityDefinition('check_kicad_board',
         'Run all-severity KiCad DRC with zone refill on a new isolated project copy. '
@@ -105,11 +116,7 @@ _ACTION_DEFINITIONS = (
         'DRC error (count) with a close-up view of the spot, its nets in red: KiCad shows him none '
         'until its own checker runs, so when you tell him of an error, show it (show_on_screen with '
         'that view); an edit report carries the same.',
-        obj({'project_dir': S, 'work_copy_id': S}, ()), obj({'work_copy_id': S, 'work_copy_revision': S,
-            'custom_rule_citations': RULE_CITATIONS, 'work_copy_tainted': B, 'baseline_eligible': B,
-            'totals': TOTALS, 'violations': array(GROUP), 'unconnected_items': array(GROUP),
-            'schematic_parity': array(GROUP), 'erc': ERC, 'layout_rules': LAYOUT_RULES,
-            'compared_to_original': MAP, 'errors_to_show': ERRORS}),
+        obj({'project_dir': S, 'work_copy_id': S}, ()), CHECKED,
         SideEffect.NONE, FAILURES),
     CapabilityDefinition('edit_kicad_work_copy',
         'Run one bounded Python script on the work copy. Declare intent as a list of postconditions. '
@@ -128,7 +135,13 @@ _ACTION_DEFINITIONS = (
         'move_region(source,destination,area) -> {references,items,crossings}.\n'
         'split_sheet(source_file,region,new_name,new_file,keep="remaining") -> {references,items,crossings}; '
         'keep="moved" retains the region on the source instance and transfers the rest.\n'
+        'move_section(source_file,region,new_name,new_file) -> {references,items,joined,left}: a section to a page '
+        'of its own (A3 when it fits), wires cut at the edge rejoined by global labels; declare '
+        '{"nets_renamed":"<new_name>","reason":"..."} so net names may change while every connection is checked.\n'
         'copy_layout(file,ref_map,area,offset,target_area=None) -> {references,items}.\n'
+        'restore_parts(refs) puts parts back as an earlier version drew them, with their wiring, labels '
+        'and power symbols, in one call: name that version in earlier (a backups or .history folder, or '
+        'a KiCad backup zip); never read old sheet files to redraw a part -> {sheet: {parts,items}}.\n'
         'block_grid(sheet,name,origin,columns,rows,col_pitch=12.7,row_pitch=7.62) -> named slots.\n'
         'place_in_slot(sheet,ref,block,column,row,rotation=0) -> (x,y); '
         'mirror_block(sheet,source_block,target_block,ref_map,axis="y") -> anchors by ref.\n'
@@ -137,7 +150,7 @@ _ACTION_DEFINITIONS = (
         'place_design_block(sheet,library_block,at,ref_map=None) -> {references,items,missing_nets}.\n'
         'Use {"label_net":"<name>","reason":"..."} in intent for a justified label join inside one block, '
         'or {"orientation":"<ref>","reason":"..."} for a deliberate orientation exception. '
-        'Both declarations appear in the edit report.\n'
+        'These declarations appear in the edit report.\n'
         'sheet(name) -> Sheet; sheets() -> list of filenames.\n'
         's.place_power(net,at) -> reference (at is the pin position); supply its library ID in symbols if needed. '
         's.upright(ref) -> {changed,rewire}; when rewiring is needed the helper reports the pins and leaves the drawing intact.\n'
@@ -185,7 +198,11 @@ _ACTION_DEFINITIONS = (
         "teardrop areas, which a moved part leaves behind as stray copper (remove them); "
         "replace_part(b, ref, 'LIBRARY/NAME', pin_nets={pad: net}) swaps a part for a library "
         "footprint in its place, keeping reference, fields, side and schematic link, after "
-        "naming it in footprints so the tool copies it in; footprints and symbols are found in his "
+        "naming it in footprints so the tool copies it in; refresh_models(b, 'LIBRARY/NAME') gives every "
+        "placed copy of that footprint the library's 3D model (after set_model), nothing else changes; "
+        "match_designators(b, refs=None) gives designators the board's usual font and size (add_part and "
+        "replace_part do it for their part); "
+        "footprints and symbols are found in his "
         "library tables, in KiCad's own libraries (power:GND, Device:R) and, for symbols, among those "
         "the project already uses (inspect_schematic lists them) (pads with no net come back as "
         "unconnected); add_part(b, ref, 'LIBRARY/NAME', (x, y), rotation, side, value, pin_nets) "
@@ -201,7 +218,10 @@ _ACTION_DEFINITIONS = (
         "of drawing is built into s.wire_pin_to(ref, pin, target) (straight out one grid step, "
         "then one turn), s.label_pin(ref, pin, name), s.ground_pin(ref, pin, '#PWR..') and "
         "s.power_pin(...) (on a short wire, GND down, power up), s.pin_direction(ref, pin) and "
-        "s.tidy_fields(ref) (reference and value beside the part, the same way every time): use "
+        "s.tidy_fields(ref) (reference and value beside the part, the same way every time; "
+        "s.tidy_all_fields() for every part of a sheet at once), s.format_import() (an import in "
+        "FireFli's format: the client's frame off, FireFli title block and font, values shown; "
+        "start_import does it): use "
         "them rather than placing wires, ports and text by hand; "
         "refill(b) and save(b); on a library copy (copy_library): footprints(lib), "
         "footprint(lib, name), save_footprint(lib, fp). Use them rather than guessing pcbnew names; refill "
@@ -212,18 +232,18 @@ _ACTION_DEFINITIONS = (
         'never a step; where the pad is the wider one, no taper; inside an antenna clearance '
         "follow the manufacturer's geometry exactly. Every check and edit report lists "
         'layout_rules findings (steps where copper meets a narrower pad); clear them, or say '
-        'why one stands, before showing a board. Board work goes in Friedl\'s order (D-082): '
-        'schematic, then placement, then routing, each shown to him and approved with '
-        'approve_step before the next. Until he approves the schematic the board cannot change; '
-        'until he approves the placement no copper can be added (parts may move and copper be '
-        'removed). An edit that gets ahead is undone with step_not_approved naming the step he '
-        'must see. steps gives each step as unchanged, approved, needs_approval or waiting; '
-        'changing an approved step needs his approval again, and so does every step after it. '
+        'why one stands, before showing a board. Board work goes in Friedl\'s order with three stops: '
+        'the schematic, shown and approved with approve_step before the board can change; the '
+        'placement, approved before copper can be added; then one change_order, whose yes writes it '
+        'all back (D-085). An edit that gets ahead is undone with step_not_approved naming the step '
+        'he must see. steps gives the schematic as unchanged, approved or needs_approval, the '
+        'placement as unchanged, approved, adjusted, needs_approval or waiting, and the routing as '
+        'unchanged or changed. '
         'change_report.compared_to_original lists DRC findings his original did not have (new, '
         'new_findings), how many it no longer has (resolved), and schematic/board disagreements '
         'that are new (schematic_vs_board_new) - judge the work by these, not by totals.',
         obj({'work_copy_id': S, 'script': S, 'intent': array(MAP), 'footprints': array(S), 'symbols': array(S),
-             'revert_to': S, 'work_copy_revision': S}, ('work_copy_id',)),
+             'earlier': S, 'revert_to': S, 'work_copy_revision': S}, ('work_copy_id',)),
         obj({'work_copy_id': S, 'work_copy_revision': S, 'stdout': S, 'stderr': S,
              'change_report': CHANGE_REPORT, 'before': TOTALS, 'after': TOTALS, 'steps': MAP,
              'not_library_parts': obj({'parts': array(S), 'detail': S}, ('parts', 'detail'))},
@@ -239,7 +259,14 @@ _ACTION_DEFINITIONS = (
         'and positions.csv (Designator, Mid X, Mid Y, Layer, Rotation) beside the zip, from KiCad\'s own '
         'exports, each part turned and shifted by its library footprint\'s JLC Rotation Offset and JLC '
         'Position Offset; the result lists lines without an LCSC number, corrected parts and bottom-side '
-        'parts (check those in JLC\'s preview), and each correction used. work_copy_revision (required): the revision '
+        'parts (check those in JLC\'s preview), and each correction used. With assembly, boards (how many '
+        'boards the order builds) is required: each BOM line takes, by JLC\'s live stock, the primary part, else '
+        'the alternative its FireFli library part lists, else a drop-in in substitutes [{for: primary LCSC, '
+        'lcsc, reason}]; leave_out (LCSC numbers or designators) leaves a line unfitted. A line short at every '
+        'step is refused: run check_stock first. The schematic never changes for a build; the BOM does, and '
+        '<zip stem>_ECO.md and _ECO.csv list every line\'s original part and the part placed. An export with '
+        'substitutes needs his yes to the exact call; show him the drop-ins with their pin tables first. '
+        'work_copy_revision (required): the revision '
         'the files must be of. '
         'output_dir is relative to manufacturing/kicad-outputs under the nearest ancestor of the '
         'original KiCad project directory (including that directory) whose parent is named Projects '
@@ -252,7 +279,8 @@ _ACTION_DEFINITIONS = (
         'compare_with is a previous zip/folder under home; comparison '
         'by final filename ignores Gerber comments and creation/generator metadata.',
         obj({'work_copy_id': S, 'output_dir': S, 'renames': MAP, 'zip_name': S, 'compare_with': S,
-             'separate_drills': B, 'assembly': B, 'work_copy_revision': S},
+             'separate_drills': B, 'assembly': B, 'work_copy_revision': S, 'boards': I,
+             'substitutes': array(MAP), 'leave_out': array(S)},
             ('work_copy_id', 'output_dir', 'work_copy_revision')),
         obj({'files_written': array(S), 'comparison': COMPARISON, 'staging_path': S, 'origin': S,
              'assembly': MAP}, ('files_written', 'comparison', 'staging_path', 'origin')),
@@ -260,29 +288,31 @@ _ACTION_DEFINITIONS = (
     CapabilityDefinition('read_reference_file',
         'Read bounded structured reference facts from an absolute or tilde-relative path '
         'under home, including iCloud Drive. Refuses credential paths and symlink escapes. '
-        'Folders list entries; images give dimensions; PDFs give per-page text; Altium '
+        'Folders list entries sorted by name, up to 200 at a time: offset pages on from next_offset, total '
+        'counts them, match keeps only names containing it (dashes and case ignored, e.g. match "MP2723"); images give dimensions; PDFs give per-page text; Altium '
         'projects give contents and OLE documents give stream names when board records '
         'cannot be decoded; text/Gerber/KiCad give bounded text; offset (characters, default 0) '
         'continues truncated text at offset plus the length already read; a PDF stops at a page cut short '
         'and gives next_offset to carry on from. Also reads retained '
         'KiCad edit evidence paths. Zip lists entries or reads '
         'one named entry. iCloud placeholders return not_downloaded. Does not interpret content.',
-        obj({'path': S, 'entry': S, 'offset': I}, ('path',)), REFERENCE, SideEffect.NONE, FAILURES),
+        obj({'path': S, 'entry': S, 'offset': I, 'match': S}, ('path',)), REFERENCE, SideEffect.NONE, FAILURES),
     CapabilityDefinition('write_back_kicad_board',
-        'Write changed KiCad design files (board, schematic, project, rules, libraries) from the exact approved work-copy '
-        'revision to its recorded original project. Requires approval of this exact call. '
+        'Write every changed KiCad design file (board, schematic, project, rules) of a board work copy back '
+        'to his project in one go, once he said yes to its change order (D-085): change_order_id is the '
+        'one change_order gave for this exact revision. Requires approval of this exact call: one yes per '
+        'job. A library copy is saved with save_library instead, with no approval. '
         'Refuses open boards and changed originals; verifies backups and staged files before '
-        'replacement. A board copy is written only when every changed step is approved '
-        '(step_not_approved names the one still needed) and the board disagrees with the '
+        'replacement. Written only when the board disagrees with the '
         'schematic nowhere his original did not (schematic_board_differ lists where), and the DRC '
-        'finds no error and nothing unconnected that his original did not have (board_not_clean '
-        'lists them). On failure, already replaced files may remain; recovery depends on '
+        'finds no error his original did not have, nor anything unconnected once you have routed '
+        '(board_not_clean lists them). On failure, already replaced files may remain; recovery depends on '
         'the returned backups and evidence, with no automatic undo. '
         'Generated reports and renders are excluded. report, when given, is your written '
         'review of this board in Markdown (findings, what you changed, what is still open, '
         'first line its title): after the files are written it is saved, new and never over '
         "an existing one, in the project's docs/reviews folder, under the same approval.",
-        obj({'work_copy_id': S, 'work_copy_revision': S, 'project_dir': S, 'report': S},
+        obj({'work_copy_id': S, 'work_copy_revision': S, 'project_dir': S, 'change_order_id': S, 'report': S},
             ('work_copy_id', 'work_copy_revision', 'project_dir')),
         StructuredSchema(ValueKind.OBJECT, {**RECOVERY.properties, 'report_path': S, 'report_error': S},
                          RECOVERY.required, extra_properties=False),
@@ -358,8 +388,11 @@ FETCH_DATASHEET = CapabilityDefinition('fetch_datasheet',
     'cannot be found; tried lists every source and why it failed. A family number that is not one '
     'exact part (74LVC1G123) is refused with candidates in recovery: each part DigiKey lists with '
     'its maker, package and description; choose the exact part_number and call again. A FireFli '
-    'resistor, capacitor or inductor answers from its library part instead, unless need says what for.',
-    obj({'part_number': S, 'manufacturer': S, 'need': S}, ('part_number',)),
+    'resistor, capacitor or inductor answers from its library part instead, unless need says what for. '
+    'lcsc (its LCSC number, C…) takes JLC\'s own copy first: the second-source parts JLC stocks '
+    '(Shikues, TECH PUBLIC, JSMSEMI) are not at DigiKey; without it JLC is asked after DigiKey by exact '
+    'part number.',
+    obj({'part_number': S, 'manufacturer': S, 'need': S, 'lcsc': S}, ('part_number',)),
     obj({'path': S, 'source': S, 'url': S, 'tried': array(MAP), 'facts_held': MAP, 'passive': B,
          'library_part': S, 'fields': MAP, 'hint': S},
         ('path', 'source', 'url', 'tried')),
@@ -370,8 +403,9 @@ COPY_LIBRARY = CapabilityDefinition('copy_library',
     'footprints(lib), footprint(lib, name) and save_footprint(lib, fp) read and save '
     'footprints; symbol libraries are text, edit them as files), measure a footprint against '
     "its datasheet land pattern with check_layout (footprint LIBRARY/NAME, part FP), and "
-    'write it back with write_back (project_dir is the library folder) on his approval; then '
-    'commit and push the library repository. Build a new part from the manufacturer\'s '
+    'save it into his library with save_library, which needs no approval. A part is complete before '
+    'it goes on a design: symbol, footprint, a 3D model, MPN, maker, datasheet and an LCSC number JLC '
+    'lists (D-085, library first). Build a new part from the manufacturer\'s '
     'datasheet land pattern, never by copying an imported Altium footprint; compare the '
     'two and show him any difference rather than choosing.',
     obj({'library_dir': S}, ()),
@@ -422,18 +456,130 @@ CONFIRM_READINGS = CapabilityDefinition('confirm_layout_readings',
 
 
 APPROVE_STEP = CapabilityDefinition('approve_step',
-    "Record Friedl's approval of one step of a board work copy, as he saw it on your screen: "
-    'step is schematic, placement or routing (D-082). Needs his approval of this exact call; '
-    'you may list it with the next write in one go. Ask only after showing him that step, '
-    'current against your copy. work_copy_revision is the revision he saw: a later edit '
-    'refuses with work_copy_changed. A step needs every step before it unchanged or approved, '
-    'else step_not_approved names the one he must see first. A step he has not changed needs no '
-    'approval. The approval holds only while that step and those before it stay as he saw '
-    'them. Returns every step\'s state.',
+    "Record Friedl's approval of one step of a board work copy, as he saw it open in KiCad: step is "
+    'schematic (before the board changes: every part change, new part or circuit change goes in on the '
+    'schematic first) or placement (before any routing). The routing has no approval of its own: it goes '
+    'to him in the change order (D-085). Needs his approval of this exact call. Ask only after showing '
+    'him that step, current, with open_in_kicad (the schematic for schematic, the board for placement). '
+    'work_copy_revision is the revision he saw: a later edit refuses with work_copy_changed. The placement '
+    'needs the schematic unchanged or approved first. A step unchanged from his original needs no approval. '
+    "Returns every step's state.",
     obj({'work_copy_id': S, 'work_copy_revision': S, 'step': S}),
     obj({'step': S, 'steps': MAP, 'work_copy_id': S, 'work_copy_revision': S}),
     SideEffect.EFFECTFUL, FAILURES)
 
+CHANGE_ORDER = CapabilityDefinition('change_order',
+    'The change order of a board job (D-085), built by code from your copy against his original so '
+    'nothing is left out: every part added, removed, replaced or changed (reference, old and new part, '
+    'value, footprint, MPN, maker, LCSC, whether fitted, your reason; a replaced part with its pin table), '
+    'board (parts moved, turned, flipped, given another footprint or 3D model, made not fitted, and copper '
+    'added or removed), each new library part and whether it is complete, '
+    'its JLC stock as of the catalogue date, the steps, DRC and ERC findings new or fixed against his '
+    'original, the files write_back will write, and what you are unsure of with your suggestion. It comes '
+    'after his schematic and placement approvals, never instead of them. When the job is done, open the '
+    'copy for him with open_in_kicad, build the change order, tell him it '
+    'plainly in one message with your questions, and ask for write_back with its change_order_id: his '
+    'one yes writes it all. reasons maps a reference to why you changed it; unsure is [{item, '
+    'suggestion}]. Any later change to the copy needs a new change order.',
+    obj({'work_copy_id': S, 'reasons': MAP, 'unsure': array(obj({'item': S, 'suggestion': S}, ('item',)))},
+        ('work_copy_id',)),
+    obj({'change_order_id': S, 'work_copy_id': S, 'work_copy_revision': S, 'project': S, 'parts': array(MAP),
+         'parts_total': I, 'library_parts': array(MAP), 'jlc_stock': MAP, 'steps': MAP, 'board': MAP,
+         'drc_against_original': MAP, 'erc_new': MAP, 'files_to_write': array(S), 'unsure': array(MAP),
+         'next': S},
+        ('change_order_id', 'work_copy_id', 'work_copy_revision', 'parts', 'files_to_write', 'next')),
+    SideEffect.NONE, FAILURES)
+
+SAVE_LIBRARY = CapabilityDefinition('save_library',
+    'Save a copy_library work copy into his FireFli library, with no approval (D-085): the library is '
+    'in git and every file it replaces is backed up first (backed_up), so any earlier version can be '
+    'restored. Save a part as soon as it is complete, then place or swap it in the board '
+    'copy; the change order lists every library part the job added. Refuses a library changed since '
+    'the copy was made, and files that are not library files. The same copy can be saved again.',
+    obj({'work_copy_id': S}, ('work_copy_id',)),
+    obj({'written': array(S), 'backed_up': array(S), 'work_copy_id': S, 'work_copy_revision': S, 'next': S},
+        ('written', 'backed_up', 'work_copy_id', 'next')),
+    SideEffect.NONE, FAILURES)
+
+
+SET_MODEL = CapabilityDefinition('set_model',
+    'Give a part already in the FireFli library the maker\'s 3D model, in a copy_library work copy '
+    '(work_copy_id): footprint LIBRARY/NAME (FireFli_Connectors/687124182122), files names the maker or '
+    'SamacSys download in Parts-Inbox, body [width, depth] mm from the datasheet so the STEP is checked '
+    'against it, model_file picks one STEP when the download has several or names KiCad\'s own model of a '
+    'standard package (R_2010_5025Metric.step) when there is no download, model_placement {offset, rotate} '
+    'places it when the download does not. The STEP is copied into the library by the tool: never read it '
+    'yourself. A box drawn from the datasheet size is refused. Then save_library the copy; a board copy '
+    'that already placed the footprint takes the new model with an edit naming it in footprints and '
+    'calling refresh_models(board, "LIBRARY/NAME").',
+    obj({'work_copy_id': S, 'footprint': S, 'files': S, 'body': array(N),
+         'model_file': S, 'model_placement': MAP},
+        ('work_copy_id', 'footprint', 'files', 'body')),
+    obj({'footprint': S, 'model': MAP, 'work_copy_id': S, 'work_copy_revision': S, 'next': S},
+        ('footprint', 'model', 'work_copy_id', 'work_copy_revision', 'next')),
+    SideEffect.EFFECTFUL, FAILURES)
+
+CHECK_STOCK = CapabilityDefinition('check_stock',
+    'JLC\'s live assembly stock for every BOM line of a board work copy (work_copy_id) for boards boards, '
+    'and the part each line would take in his order (1 Dec 2026): the primary part; else the alternative its '
+    'FireFli library part lists; else a drop-in given in substitutes [{for: the primary LCSC number, lcsc, '
+    'reason, part (its part number when JLC writes it differently), same_function, firmware and '
+    'firmware_why for an IC, weaker_ok {rating: what the circuit needs of it, with numbers} for every '
+    'weaker or unknown rating}], checked for stock (a '
+    'JLC package named differently is a warning to show him) and with compare_parts: a tier C part is '
+    'refused, a tier B part\'s weaker ratings go in the ECO; else '
+    'leave_out (LCSC numbers or designators) leaves it unfitted. Gives counts, every line not taking its '
+    'primary part, the pin tables and the undecided lines. Each short line also comes with candidates: '
+    'what JLC has like it now (its part family, its value and size, its ratings) with stock for this '
+    'build, same kind first, then same package, each with the builds its stock covers. Compare the '
+    'closest of them, not only parts you remember (2 Dec: Friedl found a stocked L5 in 30 s). A weaker '
+    'rating is judged by you from the circuit (where the part sits, what it carries) before you propose '
+    'it: he should not have to read a datasheet or check your findings. Changes nothing.',
+    obj({'work_copy_id': S, 'boards': I, 'substitutes': array(MAP), 'leave_out': array(S)},
+        ('work_copy_id', 'boards')),
+    obj({'lines': I, 'counts': MAP, 'changed': array(MAP), 'pins': MAP, 'undecided': array(S),
+         'work_copy_id': S, 'next': S}, ('lines', 'counts', 'changed', 'undecided', 'next')),
+    SideEffect.NONE, FAILURES)
+
+SEARCH_JLC = CapabilityDefinition('search_jlc',
+    'JLC\'s live parts search for query (a part number, or value and package such as "10k 0402 1%"): up to '
+    '20 listings, most stock first, each with LCSC number, part number, maker, JLC stock, package, JLC '
+    'library type, attrition and description. For a drop-in when check_stock finds a line short.',
+    obj({'query': S}, ('query',)),
+    obj({'query': S, 'parts': array(MAP), 'count': I}, ('query', 'parts', 'count')),
+    SideEffect.NONE, FAILURES)
+
+COMPARE_PARTS = CapabilityDefinition('compare_parts',
+    'How close each candidate is to the part it would replace (1 Dec 2026: the MCP2562 was fitted for the '
+    'MCP2561; pin 5 is SPLIT on one and VIO, a supply to drive, on the other). original: its part number '
+    '(or LIBRARY:NAME); candidates [{part, lcsc, same_function}], up to 12. From both parts\' kept facts '
+    '(part_facts: category, specs, pins with kind): every pin number on both, of the same kind and name, '
+    'unless same_function {pin: why} says two names do one job (VDD and VCC); each rating equal, better or '
+    'worse, a must-match rating (frequency, value) the same. For an IC each candidate also says firmware '
+    '"same" or "differs" (register map, device ID, defaults, timing the firmware relies on, from both '
+    'datasheets) with firmware_why; without it the IC is not compared, and "differs" is tier C: one '
+    'product never runs two firmware versions (Friedl, 2 Dec). Tier A: a drop-in, all equal or better. B: a '
+    'drop-in with weaker ratings, each listed. C: not a drop-in: never a build swap, only a schematic '
+    'change; say what differs and what it needs (hardware, firmware, nothing). Closest first: tier, fewest '
+    'worse, least off, a JLC basic or preferred part, most stock. Changes nothing.',
+    obj({'original': S, 'candidates': array(MAP)}, ('original', 'candidates')),
+    obj({'original': S, 'ranked': array(MAP), 'not_compared': array(MAP), 'next': S},
+        ('original', 'ranked', 'not_compared', 'next')),
+    SideEffect.NONE, FAILURES)
+
+ADD_ALTERNATIVE = CapabilityDefinition('add_alternative',
+    'Keep a drop-in he approved for a build as one more alternative on a FireFli library part, in a '
+    'copy_library work copy (work_copy_id): part LIBRARY:NAME, lcsc the drop-in\'s LCSC number (its part '
+    'number and maker are read from JLC). Adds "Alt LCSC" (or "Alt 2 LCSC" ...) with its MPN and '
+    'Manufacturer; then save_library, and the next order takes it before searching. Only a drop-in (tier A '
+    'or B in compare_parts, same_function as there): a tier C part is refused, and every weaker or unknown '
+    'rating needs weaker_ok {rating: what the circuits using the part need of it, with numbers}.',
+    obj({'work_copy_id': S, 'part': S, 'lcsc': S, 'same_function': MAP, 'firmware': S, 'firmware_why': S,
+         'weaker_ok': MAP}, ('work_copy_id', 'part', 'lcsc')),
+    obj({'part': S, 'lcsc': S, 'added': B, 'fields': S, 'tier': S, 'worse': array(S), 'mpn': S,
+         'manufacturer': S, 'work_copy_id': S,
+         'work_copy_revision': S, 'next': S}, ('part', 'lcsc', 'added', 'work_copy_id', 'next')),
+    SideEffect.EFFECTFUL, FAILURES)
 
 SELECT = CapabilityDefinition('select',
     'Find Similar on a board, without changing anything: every object of one kind that matches all '
@@ -470,7 +616,8 @@ FIND_PART = CapabilityDefinition('find_part',
     'reference letter ("Capacitors", "R", "IC"). count 0 means the part is not in the library yet; '
     'for a capacitor value and chip size (0402-1812) jlc_candidates then lists what JLC stocks under his '
     'brand rule (Taiyo Yuden X5R/X7R, YAGEO C0G) with ratings, LCSC number and stock as of '
-    'jlc_catalogue_date: choose one and add_passive it.',
+    'jlc_catalogue_date: choose one and add_passive it. When those hold nothing, search_jlc for a '
+    'replacement of any brand and offer him the closest.',
     obj({'query': S, 'value': S, 'package': S, 'kind': S, 'limit': I}, ()),
     obj({'count': I, 'parts': array(MAP), 'truncated': B, 'library': S, 'hint': S,
          'jlc_candidates': array(MAP), 'jlc_catalogue_date': S},
@@ -478,12 +625,24 @@ FIND_PART = CapabilityDefinition('find_part',
     SideEffect.NONE, FAILURES)
 
 ADD_PASSIVE = CapabilityDefinition('add_passive',
-    'Add a capacitor from find_part\'s jlc_candidates to a copy_library work copy of the FireFli library, '
-    'in one call: its line in the library generator, its LCSC number, then the generator and KiCad\'s '
-    're-save, as the library\'s build does. mpn is the exact part number. No datasheet reading or code '
-    'reading is needed. Then write_back the library copy with his approval, and swap_part.',
-    obj({'work_copy_id': S, 'mpn': S}),
-    obj({'symbol': S, 'footprint': S, 'part': MAP, 'lcsc': S, 'jlc_library': S, 'stock': I,
+    'Add a capacitor or resistor to a copy_library work copy of the FireFli library, in one call, on the '
+    'library\'s existing footprint and symbol for its size: its entry in the library generator, its LCSC '
+    'number, then the generator and KiCad\'s re-save, as the library\'s build does. Give the part\'s data as '
+    'looked up on its JLC listing (search_jlc) and its datasheet, never worked out from the part number: '
+    'kind (capacitor or resistor), mpn, manufacturer, size (e.g. 1206), value as the schematic shows it '
+    '(100n, 4k7), tolerance (e.g. ±10%), voltage (rated), datasheet (URL), lcsc and jlc_library; a '
+    'capacitor adds capacitance (e.g. 100nF) and dielectric (X7R, C0G...), optionally thickness; a '
+    'resistor adds resistance (e.g. 4.7kΩ) and power (e.g. 1/4 W), optionally tcr and series. A size the '
+    'library has no footprint for is made with the part: add land {A, B, C, D} (overall length, gap, pad '
+    'length, pad width, mm) from the maker\'s recommended land pattern, body {length, width, height} (mm) '
+    'and land_source (datasheet and table). His ranges '
+    '(find_part\'s jlc_candidates) come first; a part outside them is one he named or chose. Then '
+    'save_library the copy (no approval), and swap_part.',
+    obj({'work_copy_id': S, 'kind': S, 'mpn': S, 'manufacturer': S, 'size': S, 'value': S, 'capacitance': S,
+         'resistance': S, 'tolerance': S, 'voltage': S, 'dielectric': S, 'power': S, 'thickness': S, 'tcr': S,
+         'series': S, 'datasheet': S, 'lcsc': S, 'jlc_library': S, 'land': MAP, 'body': MAP, 'land_source': S},
+        ('work_copy_id', 'kind', 'mpn')),
+    obj({'symbol': S, 'footprint': S, 'part': MAP, 'lcsc': S, 'jlc_library': S, 'stock': I, 'new_footprint': B,
          'work_copy_id': S, 'work_copy_revision': S, 'next': S}),
     SideEffect.NONE, FAILURES)
 
@@ -498,34 +657,103 @@ PART_FACTS = CapabilityDefinition('part_facts',
     '(the datasheet path); fits names the FireFli library symbol its pins land on when the part is not one (the M-SoM on its M.2 connector symbol). Later, read only the indexed page of a detail they lack, then add it. pins_held '
     'and pins_total say whether the pin table is complete. Saving needs no approval and merges. FireFli '
     'resistors, capacitors and inductors answer passive with their library fields: no datasheet or facts. '
-    'A part with many pins comes in pieces: call again with start set to next_start.',
-    obj({'part': S, 'source': S, 'aliases': array(S), 'description': S,
-         'pins': array(obj({'number': S, 'name': S, 'function': S, 'note': S, 'page': I},
+    'A part with many pins comes in pieces: call again with start set to next_start. For comparing '
+    'replacements (1 Dec 2026), each pin also takes kind (%s), and the part takes category (%s) and specs '
+    '[{name, value, unit, condition, page, better}]: a mosfet, diode, crystal, inductor, resistor, '
+    'capacitor or thermistor uses these names and units: %s; any other part names its own ratings, each '
+    'with better (higher, lower or match). A FireFli passive may keep its specs (kept under its MPN). Read '
+    'each part\'s datasheet on its own, never beside the part it may replace.' % (
+        ', '.join(PIN_KINDS), ', '.join(PART_CATEGORIES),
+        '; '.join('%s: %s' % (kind, ', '.join('%s (%s)' % (name, unit) if unit else name
+                                              for name, (unit, _better) in specs.items()))
+                  for kind, specs in RATING_SPECS.items())),
+    obj({'part': S, 'source': S, 'aliases': array(S), 'description': S, 'category': S,
+         'specs': array(obj({'name': S, 'value': StructuredSchema(ValueKind.ANY), 'unit': S, 'condition': S,
+                             'page': I, 'better': S}, ('name', 'value', 'page'))),
+         'pins': array(obj({'number': S, 'name': S, 'kind': S, 'function': S, 'note': S, 'page': I},
                            ('number', 'name', 'page'))),
          'notes': array(obj({'topic': S, 'text': S, 'page': I}, ('text', 'page'))),
          'index': array(obj({'topic': S, 'page': I}, ('topic', 'page'))), 'fits': S, 'start': I}, ('part',)),
     obj({'part': S, 'found': B, 'aliases': array(S), 'description': S, 'sources': array(S), 'pins': MAP,
          'pin_count': I, 'next_start': I, 'notes': array(S), 'index': array(S), 'pins_held': I, 'pins_total': I,
          'complete': B, 'fits': S, 'passive': B, 'library_part': S, 'fields': MAP, 'updated': S, 'file': S, 'saved': MAP,
-         'hint': S},
+         'hint': S, 'category': S, 'specs': array(S)},
         ('part', 'found', 'pins', 'notes')),
     SideEffect.NONE, FAILURES)
 
 SWAP_PART = CapabilityDefinition('swap_part',
     'Change parts on a board work copy to one library part at the same pins ("C94-C96 to 0402", a '
-    'value change, a reel variant), one step of his order per call. part is the library symbol '
-    'LIBRARY:NAME from find_part; refs may hold ranges ("C94-C96"). The first call swaps the schematic '
-    'symbols in place (value, footprint and fields from the library part; a moved pin is wired back) '
-    'and returns the edit report; show him and approve_step schematic. The next call swaps the board '
-    'footprints in place, every pad keeping its net and taking the part\'s fields; show him the '
-    'placement. Every check of edit applies, and a refused swap is undone with why. side says which '
-    'was done (none when both already match).',
-    obj({'work_copy_id': S, 'refs': array(S), 'part': S}),
+    'value change, a reel variant), the schematic then the board. part is the library symbol '
+    'LIBRARY:NAME from find_part, complete in the library (D-085); refs may hold ranges ("C94-C96"). '
+    'The first call swaps the schematic symbols in place (value, footprint and fields from the library '
+    'part; a moved pin is wired back); show him the schematic and approve_step schematic. The next call '
+    'swaps the board footprints in place, every pad keeping its net and taking the part\'s fields. Every '
+    'check of edit applies, and a refused swap is undone with why. side says which was done (none when '
+    'both already match). swaps, instead of refs and part: several groups [{refs, part}] in one call '
+    '(match_passives gives them ready), the schematic in one edit and then the board in one edit.',
+    obj({'work_copy_id': S, 'refs': array(S), 'part': S, 'swaps': array(MAP)}, ('work_copy_id',)),
     obj({'work_copy_id': S, 'work_copy_revision': S, 'part': S, 'footprint': S, 'side': S,
          'swapped': array(S), 'next': S, 'stdout': S, 'stderr': S, 'change_report': CHANGE_REPORT,
          'before': TOTALS, 'after': TOTALS, 'steps': MAP,
          'not_library_parts': obj({'parts': array(S), 'detail': S}, ('parts', 'detail'))},
         ('work_copy_id', 'work_copy_revision', 'part', 'footprint', 'side', 'swapped', 'next')),
+    SideEffect.NONE, FAILURES)
+
+START_IMPORT = CapabilityDefinition('start_import',
+    'Start the clean-up of an Altium project he imported in KiCad (project_dir: the folder he saved the '
+    'import in), in one call: a new work copy whose root sheet takes the other pages as children (the '
+    'links Altium left to .SchDoc files point at the saved pages), checked as check checks a new copy. '
+    'import lists what the clean-up needs: parts_to_take (one entry per part that is not a resistor or '
+    'capacitor and not on the FireFli library: its refs, the part number, maker, datasheet and description '
+    'the import carries, the library it belongs in, in_library when the library already holds it, similar '
+    'library parts to judge, and what is missing), passives (swaps: every resistor and capacitor already matched to a '
+    'FireFli part by value and size, ready for swap_part; unmatched: what has no match and why), and '
+    'option_parts (every 0 ohm link and jumper, the nets it joins and whether it is fitted: which are '
+    'fitted is his to say). An import copy lists every ERC error, not only new ones, and its schematic '
+    'cannot be approved while any part is not on the FireFli library (library_first). '
+    'import_needs_friedl: the pages sit side by side with no root sheet, which only the KiCad window joins; '
+    'tell him what detail says. The copy comes in FireFli\'s format (formatted says so): the client\'s frame '
+    'off, FireFli\'s title block and font, every value shown, references and values placed clear; the '
+    'circuit, fitted and not fitted included, stays as the client drew it until a fix is asked for.',
+    obj({'project_dir': S}, ('project_dir',)),
+    obj({**_CHECKED_FIELDS, 'library': MAP, 'import': MAP, 'formatted': MAP}, (*_CHECKED_FIELDS, 'import')),
+    SideEffect.NONE, FAILURES)
+MATCH_PASSIVES = CapabilityDefinition('match_passives',
+    'A board copy\'s resistors and capacitors not yet on FireFli parts, matched by value and size with any '
+    'rated voltage, dielectric and tolerance the drawing gives (passives.swaps, ready for swap_part swaps), '
+    'and what has no match and why (passives.unmatched: add a capacitor with add_passive from find_part\'s '
+    'JLC candidates, then match again). parts_to_take: the other parts\' intake plan, as start_import gives '
+    'it. option_parts: every 0 ohm link and jumper with its nets. Reads only.',
+    obj({'work_copy_id': S}, ('work_copy_id',)),
+    obj({'work_copy_id': S, 'work_copy_revision': S, 'passives': MAP, 'parts_to_take': array(MAP),
+         'option_parts': array(MAP), 'next': S},
+        ('work_copy_id', 'work_copy_revision', 'passives')),
+    SideEffect.NONE, FAILURES)
+TAKE_IMPORT_PARTS = CapabilityDefinition('take_import_parts',
+    'Take an import\'s parts into a copy_library work copy (library_copy_id) as the import drew them, the '
+    'way P0005 was converted: the symbol from the schematic, the footprint as placed on the board with its '
+    '3D model, renamed after the part number, with only FireFli\'s fields. work_copy_id is the board copy. '
+    'all_parts true does the whole intake in one call: every part of the intake plan (start_import or '
+    'match_passives parts_to_take) that names a part number is taken with the number, maker, datasheet and '
+    'description the import carries (a part the library already holds is used, never made again), the '
+    'library copy is saved and the schematic swapped to them (finished says so); to_check lists the '
+    'footprints to compare with their datasheets. Holes and test points are not parts: holes leave the BOM '
+    'as drawn; each test point gets his largest FireFli test point part that has room on the board, '
+    'otherwise stays the client\'s plain pad out of the BOM (not_parts says which). test_pads names more '
+    'refs the client uses as test points (J1, J3). parts adds or corrects entries: '
+    'up to 150 {refs, library?, mpn?, manufacturer?, description?, datasheet?, lcsc?, note?}, each field '
+    'given overriding the import\'s; refs on one drawing only. A part the import names no number for is '
+    'refused saying so: look it up and give mpn. Each taken part says whether it is complete (missing '
+    'datasheet, maker, LCSC number or 3D model listed, for later). Then save_library (no approval), '
+    'swap_part with swaps, and check the footprints against their datasheets with check_layout: only '
+    'those that differ go to him. footprints_unified lists part numbers the client placed on several '
+    'footprints, now all on the one library part: a line for his client report.',
+    obj({'work_copy_id': S, 'library_copy_id': S, 'all_parts': B, 'parts': array(MAP), 'test_pads': array(S)},
+        ('work_copy_id', 'library_copy_id')),
+    obj({'taken': array(MAP), 'refused': array(MAP), 'library_copy_id': S, 'work_copy_revision': S,
+         'swaps': array(MAP), 'finished': MAP, 'to_check': array(S), 'left': array(MAP), 'not_parts': MAP, 'footprints_unified': array(MAP),
+         'next': S},
+        ('taken', 'refused', 'library_copy_id')),
     SideEffect.NONE, FAILURES)
 
 ADD_PART = CapabilityDefinition('add_part',
@@ -541,19 +769,21 @@ ADD_PART = CapabilityDefinition('add_part',
     '[left, bottom], pitch, pad_width, pad_length, row_spacing_x, row_spacing_y) | pads (every pad from the '
     'datasheet table: [{number, x, y, width, height, shape?, rotation?, drill?, kind?}], x right, y down, '
     'origin the package centre), body: [width, height], exposed_pad?: {width, height, number?}, shape?: '
-    'rect|roundrect, height?: package height in mm}; pin 1 at the top of the left side, numbered '
+    'rect|roundrect}; pin 1 at the top of the left side, numbered '
     'counter-clockwise from above. 3D body (needed for his enclosure design): files names a maker or '
     'SamacSys download in Parts-Inbox (a zip or folder Friedl saved there; ask him for one when the '
     'maker\'s site will not give it to you); its STEP is used when its size matches the datasheet body '
     '(model_file picks one, model_placement {offset: [x, y, z], rotate: [x, y, z]} places it when the '
-    'download does not), otherwise footprint height generates a body from the datasheet. SPICE (needed '
+    'download does not). A standard package with no maker STEP takes KiCad\'s own model: model_file names it '
+    '(R_2010_5025Metric.step, SOT-23.step); the maker\'s replaces it later. A box drawn from the datasheet size '
+    'is refused. SPICE (needed '
     'for simulation): spice {file (in the download or Parts-Inbox), model (its .model or .subckt name), '
     'pins: {symbol pin number: model node (A/K for a diode, D/G/S for a MOSFET, C/B/E for a BJT, the '
     'subcircuit node names)}}, loaded in ngspice before the part is written; or spice_none: why the '
     'maker publishes none (logic chips often have only IBIS). A part is not added without both. '
     'share_footprint instead of footprint uses a footprint already in that library (a reel variant of the '
     'same package). Then measure the footprint against the datasheet drawing with check_kicad_layout, '
-    'correct it if it differs, and write the library back with his approval.',
+    'correct it if it differs, and save_library the copy (no approval).',
     obj({'work_copy_id': S, 'library': S, 'mpn': S, 'manufacturer': S, 'description': S, 'datasheet': S,
          'reference': S, 'lcsc': S, 'note': S, 'pins': array(MAP), 'footprint': MAP, 'share_footprint': S,
          'files': S, 'model_file': S, 'model_placement': MAP, 'spice': MAP, 'spice_none': S},
@@ -670,6 +900,16 @@ class KiCadAction(str, Enum):
     SWAP_PART = 'swap_part'
     ADD_PASSIVE = 'add_passive'
     PART_FACTS = 'part_facts'
+    CHANGE_ORDER = 'change_order'
+    SAVE_LIBRARY = 'save_library'
+    SET_MODEL = 'set_model'
+    CHECK_STOCK = 'check_stock'
+    COMPARE_PARTS = 'compare_parts'
+    SEARCH_JLC = 'search_jlc'
+    ADD_ALTERNATIVE = 'add_alternative'
+    START_IMPORT = 'start_import'
+    MATCH_PASSIVES = 'match_passives'
+    TAKE_IMPORT_PARTS = 'take_import_parts'
 
 
 # Each action keeps its own contract; the capability is one (D-074).
@@ -698,6 +938,16 @@ CONTRACTS = {
     KiCadAction.SWAP_PART: SWAP_PART,
     KiCadAction.ADD_PASSIVE: ADD_PASSIVE,
     KiCadAction.PART_FACTS: PART_FACTS,
+    KiCadAction.CHANGE_ORDER: CHANGE_ORDER,
+    KiCadAction.SAVE_LIBRARY: SAVE_LIBRARY,
+    KiCadAction.SET_MODEL: SET_MODEL,
+    KiCadAction.CHECK_STOCK: CHECK_STOCK,
+    KiCadAction.COMPARE_PARTS: COMPARE_PARTS,
+    KiCadAction.SEARCH_JLC: SEARCH_JLC,
+    KiCadAction.ADD_ALTERNATIVE: ADD_ALTERNATIVE,
+    KiCadAction.START_IMPORT: START_IMPORT,
+    KiCadAction.MATCH_PASSIVES: MATCH_PASSIVES,
+    KiCadAction.TAKE_IMPORT_PARTS: TAKE_IMPORT_PARTS,
 }
 # What changes nothing of Friedl's: reads, and edits of her own work copies.
 FREE_ACTIONS = tuple(item.value for item in (
@@ -706,14 +956,28 @@ FREE_ACTIONS = tuple(item.value for item in (
     KiCadAction.MAKE_HIERARCHICAL, KiCadAction.COPY_LIBRARY, KiCadAction.FETCH_DATASHEET,
     KiCadAction.RENDER, KiCadAction.OPEN_IN_KICAD, KiCadAction.INSPECT_SCHEMATIC, KiCadAction.TAKE_EDITS,
     KiCadAction.SELECT, KiCadAction.FIND_PART, KiCadAction.ADD_PART, KiCadAction.SWAP_PART,
-    KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS))
+    KiCadAction.ADD_PASSIVE, KiCadAction.PART_FACTS, KiCadAction.CHANGE_ORDER, KiCadAction.SAVE_LIBRARY,
+    KiCadAction.SET_MODEL, KiCadAction.CHECK_STOCK, KiCadAction.SEARCH_JLC, KiCadAction.ADD_ALTERNATIVE,
+    KiCadAction.COMPARE_PARTS, KiCadAction.START_IMPORT, KiCadAction.MATCH_PASSIVES,
+    KiCadAction.TAKE_IMPORT_PARTS))
+# Free calls: every free action, and an export without drop-ins (1 Dec: an export needs no yes; a
+# drop-in on a build does). A routing approval does not exist (D-085) and is refused: as a read it
+# never takes his yes, which a later write_back needs.
+FREE_WHEN = (tuple((('action', name),) for name in FREE_ACTIONS)
+             + ((('action', 'export'), ('substitutes', None)),))
 KICAD = 'kicad'
 FAILURES += ('board_unavailable', 'section_failed', 'section_too_large', 'document_unavailable',
              'page_failed')
 
+# One schema for every action's fields. A name two actions define differently (add_part's pins
+# and part_facts' pins; check_layout's footprint name and add_part's footprint spec) is left
+# open here and checked by its own action's contract in invoke: a plain update() let the last
+# definition win, and every add_part with pin types was refused (1 Dec: 14 hand-built edits).
 _FIELDS = {}
 for _definition in CONTRACTS.values():
-    _FIELDS.update(_definition.input_schema.properties)
+    for _name, _schema in _definition.input_schema.properties.items():
+        _FIELDS[_name] = (_schema if _FIELDS.get(_name, _schema) == _schema
+                          else StructuredSchema(ValueKind.ANY))
 
 DEFINITION = CapabilityDefinition(KICAD,
     "KiCad PCB or schematic: inspect the board, read the part's datasheet in the project's "
@@ -722,8 +986,11 @@ DEFINITION = CapabilityDefinition(KICAD,
     'nets and keep-outs; read_reference reads PDFs page by page. Then edit a work copy, '
     'check it (DRC), analyse copper, simulate a circuit, export manufacturing files or apply '
     'an approved copy to his project. action names which; its fields are listed per action '
-    'below. export, write_back, approve_step and confirm_layout_readings need his approval of the exact '
-    'call; every other action is free. Each action below lists its fields and the ones it requires. ' + ' '.join(
+    'below. A board job stops for his yes on the schematic, then on the placement, then on one '
+    'change_order that writes it all back (D-085). '
+    'write_back, approve_step, confirm_layout_readings and an export with substitutes need his '
+    'approval of the exact call; every other action is free, save_library and export included '
+    '(an export goes into a new folder and never overwrites). Each action below lists its fields and the ones it requires. ' + ' '.join(
         f'[{name.value}] fields: {", ".join(definition.input_schema.properties) or "none"}; '
         f'required: {", ".join(definition.input_schema.required) or "none"}. {definition.purpose}'
         for name, definition in CONTRACTS.items()),
@@ -731,7 +998,9 @@ DEFINITION = CapabilityDefinition(KICAD,
     obj({'action': S, 'result': MAP, 'image_sha256s': array(S)}, ('action', 'result')),
     SideEffect.EFFECTFUL, FAILURES,
     trace_fields=('action',),
-    read_only_when=tuple((('action', name),) for name in FREE_ACTIONS),
+    # A routing approval does not exist (D-085) and is refused: as a read it never takes his yes,
+    # which a later write_back needs (1 Dec: "approve the routing" spent it and write_back was refused).
+    read_only_when=FREE_WHEN + ((('action', KiCadAction.APPROVE_STEP.value), ('step', 'routing')),),
 )
 DEFINITIONS = (DEFINITION,)
 
@@ -772,8 +1041,18 @@ def build_kicad_executors(provider, call_id_source):
                KiCadAction.OPEN_IN_KICAD: provider.open_in_kicad,
                KiCadAction.TAKE_EDITS: provider.take_edits,
                KiCadAction.SWAP_PART: provider.swap_part,
+               KiCadAction.START_IMPORT: provider.start_import,
+               KiCadAction.MATCH_PASSIVES: provider.match_passives,
+               KiCadAction.TAKE_IMPORT_PARTS: provider.take_import_parts,
                KiCadAction.ADD_PASSIVE: provider.add_passive,
-               KiCadAction.PART_FACTS: provider.part_facts}
+               KiCadAction.PART_FACTS: provider.part_facts,
+               KiCadAction.CHANGE_ORDER: provider.change_order,
+               KiCadAction.SAVE_LIBRARY: provider.save_library,
+               KiCadAction.SET_MODEL: provider.set_model,
+               KiCadAction.CHECK_STOCK: provider.check_stock,
+               KiCadAction.COMPARE_PARTS: provider.compare_parts,
+               KiCadAction.SEARCH_JLC: provider.search_jlc,
+               KiCadAction.ADD_ALTERNATIVE: provider.add_alternative}
 
     def invoke(arguments):
         code = 'arguments_unusable'
@@ -807,6 +1086,10 @@ def build_kicad_executors(provider, call_id_source):
                     # An unexpected fault says what it was, so it is not guessed at
                     # (15 Nov: seven bare unsupported_project replies in a row).
                     failure['fault'] = ('%s: %s' % (type(error).__name__, error))[:300]
+                # Every refusal says the way forward (P0026 rerun, 4 Dec 2026).
+                given = failure.get('recovery') if isinstance(failure.get('recovery'), Mapping) else {}
+                if not given.get('detail'):
+                    failure['recovery'] = {**given, 'detail': NEXT_STEPS.get(code, NEXT_STEPS['unavailable'])}
         elif contract is None:
             failure['reason'] = 'action must be one of ' + ', '.join(item.value for item in KiCadAction)
         else:

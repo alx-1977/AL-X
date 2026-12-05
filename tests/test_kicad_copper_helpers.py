@@ -151,6 +151,62 @@ print("teardrops", len(teardrops(t)), len(teardrops(t, (1000, 1000, 1001, 1001))
             self.assertNotIn(".alx-fp-", " ".join(p.name for p in Path(folder).iterdir()))
             self.assertRegex(done.stdout, r"teardrops [1-9]\d* 0")
 
+    def test_placed_copies_take_the_library_model_and_nothing_else(self) -> None:
+        """1 Dec: the back-hinge FPC's real model was written into the board by hand, four times."""
+        footprint = (FIXTURES / "kicad" / "two_pad.kicad_mod").read_text()
+        modelled = footprint.rstrip()[:-1] + '\t(model "${FIREFLI_KICAD_LIB}/3dmodels/Test.3dshapes/TwoPad.step")\n)\n'
+        script = """
+b = load()
+replace_part(b, "U7", "Test/TwoPad")
+before = describe(b, "U7")
+print("models", [m.m_Filename for m in part(b, "U7").Models()])
+_LIBRARY_FOOTPRINTS["Test/TwoPad"] = MODELLED
+done = refresh_models(b, "Test/TwoPad")
+save(b)
+after = load()
+print("refreshed", done["refreshed"], [m.m_Filename for m in part(after, "U7").Models()])
+print("same", describe(after, "U7") == before)
+try:
+    refresh_models(after, "Test/None")
+except (KeyError, ValueError) as error:
+    print("absent", type(error).__name__)
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            board = Path(folder) / "board.kicad_pcb"
+            board.write_bytes((FIXTURES / "copper_board.kicad_pcb").read_bytes())
+            program = Path(folder) / "edit.py"
+            program.write_text(HELPERS + "_LIBRARY_FOOTPRINTS.update(%r)\nMODELLED = %r\n" % (
+                {"Test/TwoPad": footprint}, modelled) + script_runner(script))
+            done = run(PYTHON, program, board)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            self.assertIn("models []", done.stdout)
+            self.assertIn("refreshed ['U7'] ['${FIREFLI_KICAD_LIB}/3dmodels/Test.3dshapes/TwoPad.step']", done.stdout)
+            self.assertIn("same True", done.stdout)
+            self.assertIn("absent KeyError", done.stdout)
+
+    def test_new_and_odd_designators_take_the_boards_usual_style(self) -> None:
+        """1 Dec: six new parts kept the library's own designator text and went out in an export."""
+        script = """
+b = load()
+odd = part(b, "U7").Reference()
+odd.SetTextSize(_pcbnew.VECTOR2I(int(mm(1.1)), int(mm(1.1))))
+odd.SetBold(True)
+at = odd.GetPosition()
+print("fixed", match_designators(b))
+print("same", _designator_style(part(b, "U7")) == _designator_style(part(b, "U1")), odd.GetPosition() == at)
+print("again", match_designators(b))
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            board = Path(folder) / "board.kicad_pcb"
+            board.write_bytes((FIXTURES / "copper_board.kicad_pcb").read_bytes())
+            program = Path(folder) / "edit.py"
+            program.write_text(HELPERS + script_runner(script))
+            done = run(PYTHON, program, board)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            self.assertIn("fixed ['U7']", done.stdout)
+            self.assertIn("same True True", done.stdout)
+            self.assertIn("again []", done.stdout)
+
     def test_a_route_goes_round_a_keepout_between_aligned_ends(self) -> None:
         """Review of #247: the last straight run was checked against copper only and could cross a
         keep-out lying between two lined-up ends."""

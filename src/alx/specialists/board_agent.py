@@ -31,7 +31,7 @@ from alx.contracts import (
     CapabilityAttempt, CapabilityAttemptDisposition, CapabilityCall, CapabilityDefinition,
     ModelCompletion, ModelMessage, ModelRequest, ModelRole, ReasoningModel,
 )
-from alx.contracts.kicad import PresentationEditScope, presentation_edit_scope
+from alx.contracts.kicad import SAVE_FIELDS, PresentationEditScope, presentation_edit_scope
 from alx.contracts.usage import is_measured
 from alx.specialists.worker import MechanicalWorker, WorkerError, _catalogue, _plain, worker_tools
 
@@ -45,11 +45,34 @@ RECEIPTS_KEPT = 40
 NOTEBOOK_KEPT = 80
 # Reads whose answer cannot change during a job: kept, and an identical call answered from
 # them without running again. Reads of the work copy are never kept: edits change it.
-# find_part is not here: the library grows during a job (add_part, write-back), review of #247.
 UNCHANGING_READS = ("read_reference", "fetch_datasheet")
+# Library searches are kept until the library changes: any library action that succeeds forgets
+# them (review of #247: the library grows during a job; P0026 rerun: 324 searches, 45 repeats).
+LIBRARY_READS = ("find_part", "search_jlc")
 # A facts lookup is kept too until facts are next saved (28 Nov replay: six of 17 lookups asked
 # again for a part a few calls after the first answer).
-FACTS_SAVES = ("pins", "notes", "aliases", "description", "index", "fits")
+# The part_facts fields that save facts: the one list in the contracts (PR #259 review).
+FACTS_SAVES = SAVE_FIELDS
+# What a stretch is measured by when it ends (P0026, 4 Dec 2026: 800 calls over three stretches
+# took the ERC from 16 to 15 errors and nothing noticed). Fewer is better for each.
+MEASURES = ("erc_errors", "drc_errors", "parts_off_library")
+STALL_STOPS = ("call_limit", "time_limit")
+CALLS_LEFT_WARNING = 5
+REPORT_GRACE = 2
+# Actions whose work copy is a copy of the FireFli library, never the job's board copy (P0026
+# rerun: after copy_library the journal named the library copy as the job's copy, so the next
+# stretch was pointed at it and the stretch's check measured nothing).
+LIBRARY_ACTIONS = ("copy_library", "add_part", "add_passive", "save_library", "set_model", "take_import_parts",
+                   "add_alternative")
+
+
+def _library_read(key: str) -> bool:
+    """Whether a kept read is a library search, which a library change makes out of date."""
+    try:
+        capability, arguments = json.loads(key)
+    except (TypeError, ValueError):
+        return False
+    return capability == "kicad" and isinstance(arguments, dict) and arguments.get("action") in LIBRARY_READS
 
 
 def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
@@ -57,6 +80,8 @@ def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
     if capability_id == "kicad" and arguments.get("action") == "part_facts":
         if any(arguments.get(k) for k in FACTS_SAVES):
             return None
+        return json.dumps([capability_id, dict(arguments)], sort_keys=True, default=str)
+    if capability_id == "kicad" and arguments.get("action") in LIBRARY_READS:
         return json.dumps([capability_id, dict(arguments)], sort_keys=True, default=str)
     if capability_id != "kicad" or arguments.get("action") not in UNCHANGING_READS:
         return None
@@ -69,15 +94,56 @@ def _read_key(capability_id: Any, arguments: Mapping[str, Any]) -> str | None:
 def _note(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> dict[str, Any]:
     """One notebook line: what was asked and the gist of what came back."""
     asked = {k: arguments[k] for k in ("action", "path", "page", "offset", "part_number", "manufacturer",
-                                       "query", "value", "package", "kind", "refs", "work_copy_id")
+                                       "query", "value", "package", "kind", "refs", "work_copy_id", "part")
              if arguments.get(k) not in (None, "", [], {})}
     found: dict[str, Any] = {}
-    for key in ("path", "pages", "page_count", "next_offset", "count", "document"):
+    for key in ("path", "pages", "page_count", "next_offset", "count", "document",
+                "mpn", "package", "lcsc", "manufacturer", "datasheet"):
         if isinstance(result.get(key), (str, int, float)):
             found[key] = result[key]
+    if isinstance(result.get("pins"), list):
+        # A facts lookup's pin count is kept; the facts themselves stay in the library (P0026: the
+        # same five ICs were looked up 9 to 13 times, each new stretch asking again).
+        found["pins"] = len(result["pins"])
     if isinstance(result.get("parts"), list):
         found["parts"] = [p.get("symbol") or p.get("ref") for p in result["parts"][:12] if isinstance(p, Mapping)]
     return {"asked": asked, "found": found}
+
+
+def _facts_part(key: str) -> str | None:
+    """The part a kept facts lookup was for; '' for a key that is not a facts lookup, None when unknown."""
+    try:
+        capability, arguments = json.loads(key)
+    except (ValueError, TypeError):
+        return None
+    if capability != "kicad" or not isinstance(arguments, dict) or arguments.get("action") != "part_facts":
+        return ""
+    part = arguments.get("part")
+    return part if isinstance(part, str) else None
+
+
+def _with_calls_left(answer: str, left: int) -> str:
+    """An answer near the end of the stretch's calls says how many are left, so the stretch ends
+    with a report of what is done and what blocks it, not cut off mid-work (P0026 rerun: two
+    stretches ran out of calls with no report, and nobody could say why nothing moved)."""
+    if left > CALLS_LEFT_WARNING:
+        return answer
+    try:
+        returned = json.loads(answer)
+    except ValueError:
+        return answer
+    if not isinstance(returned, dict):
+        return answer
+    returned["stretch_calls_left"] = left
+    returned["stretch_note"] = ("this stretch is nearly out of calls: end it now with report_step, saying what "
+                                "is done, what is left and what is blocking it")
+    return json.dumps(returned, ensure_ascii=False, default=str)
+
+
+def _better(now: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
+    """Whether a measure moved the right way: any count lower than before."""
+    return any(isinstance(now.get(k), int) and isinstance(before.get(k), int) and now[k] < before[k]
+               for k in MEASURES)
 
 
 class BoardJobStopped(Exception):
@@ -86,18 +152,27 @@ class BoardJobStopped(Exception):
 AGENT_INSTRUCTIONS = """You are AL/X's board agent. AL/X works with Friedl, an electronics \
 engineer, and has handed you one KiCad board job: an edit of one of his boards, or a new board. \
 You do the job as a careful engineer would, and the layout choices are yours to make.
-- Work in his order: the schematic first, then the placement of the parts, then the routing. \
-Each stretch of your work ends with report_step: status step_ready at the end of a step. AL/X \
-shows him that step and starts your next stretch with his answer. The tools refuse work that \
-gets ahead of his approvals, so never try to.
+- Work in his order: the schematic first, then the placement of the parts. \
+Each stretch of your work ends with report_step: status step_ready at the end of the schematic \
+and at the end of the placement. AL/X shows him that step and starts your next stretch with his \
+answer. The tools refuse work that gets ahead of his approvals, so never try to.
+- The routing is his (1 Dec 2026): after his placement yes, route nothing unless his message asks \
+for a piece of routing (a cleanup, curved RF tracks, one named connection); then do only that. \
+When he has routed the copy and AL/X has taken his edits, check it against his original (DRC, \
+nothing unconnected, schematic and board agreeing) and report done; the change order goes to him \
+at the end (D-085).
 - His preferences, below, are how he draws. Follow every one without being told, and check \
 your work against them before you report.
 - Read schematics with kicad inspect_schematic. Use sheet and area for a region, net for its \
 members, or ref for one symbol's pins and connections. Use inspect for the board and \
 read_reference for datasheets and other evidence files.
+- An Altium project is cleaned up from his KiCad import of it: start with kicad start_import on that \
+folder and follow its next.
 - At the start of a schematic job read /Users/friedlbasson/Desktop/VSC/FireFli-KiCad-Lib/SCHEMATIC_STANDARD.md. \
 Use a FireFli design block when one fits.
 - Define a block_grid, place parts with place_in_slot and mirror twin blocks with mirror_block.
+- To put back a part an earlier version had, use restore_parts with earlier set to that version; \
+on the board, add_part it at the position inspect gives for it on that version's board.
 - Use route for wires inside a block and labels or ports between blocks. Put block information in info_table.
 - Place supplies and grounds with s.place_power and check symbol orientation with s.upright. +If it reports pins that need rewiring, plan their reconnection before flipping the symbol.
 - After adding or moving a root sheet symbol, call arrange_root with all root sheets in signal order.
@@ -316,6 +391,12 @@ class BoardJobAgent(MechanicalWorker):
             journal["work_copy"] = {"work_copy_id": scope.work_copy_id,
                                     "work_copy_revision": receipt["work_copy_revision"]}
         elif scope is None and receipt.get("work_copy_id"):
+            # A library copy is never the job's copy, whatever action touches it next (PR #259 review:
+            # an edit of a library copy after copy_library made it the job's board).
+            libraries = journal.setdefault("library_copies", [])
+            if receipt.get("action") in LIBRARY_ACTIONS and receipt["work_copy_id"] not in libraries:
+                libraries.append(receipt["work_copy_id"])
+        if scope is None and receipt.get("work_copy_id") and receipt["work_copy_id"] not in journal.get("library_copies", ()):
             journal["work_copy"] = {"work_copy_id": receipt["work_copy_id"],
                                     "work_copy_revision": receipt.get("work_copy_revision", "")}
         journal["receipts"] = (journal.get("receipts", []) + [receipt])[-RECEIPTS_KEPT:]
@@ -355,7 +436,7 @@ class BoardJobAgent(MechanicalWorker):
 
     def _remember(self, journal: dict[str, Any], arguments: Mapping[str, Any], answer: str) -> None:
         """A successful read goes in the job's notebook (what was asked, the gist of the answer)."""
-        if arguments.get("action") not in UNCHANGING_READS + ("inspect_schematic", "inspect", "render"):
+        if arguments.get("action") not in UNCHANGING_READS + ("inspect_schematic", "inspect", "render", "part_facts"):
             return
         try:
             values = json.loads(answer).get("values") or {}
@@ -401,9 +482,11 @@ class BoardJobAgent(MechanicalWorker):
             logger.warning("board job %s: %s log not written", job_id, stream_name)
 
     def _complete(self, job_id: str, request: ModelRequest) -> ModelCompletion:
-        if self._presentation_scope is None:
-            return self._model.complete(request)
-        entry = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "pass": "presentation"}
+        # Every model call of every stretch is logged against its job (P0026: 1,711 calls and no
+        # record of what they used; only the presentation pass was logged).
+        entry: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if self._presentation_scope is not None:
+            entry["pass"] = "presentation"
         try:
             completion = self._model.complete(request)
         except Exception:
@@ -449,7 +532,61 @@ class BoardJobAgent(MechanicalWorker):
                             kind="board_agent", tools=worker_tools() if presenting else agent_tools(),
                             on_retry=self._renewal(job_id, journal))
 
+    def _measure(self, job_id: str, journal: dict[str, Any]) -> dict[str, Any] | None:
+        """The work copy's counts at the end of a stretch, from a check of the copy as it is:
+        mechanical, never from what the agent reported. None when there is no copy to check."""
+        copy = (journal.get("work_copy") or {}).get("work_copy_id")
+        if self._presentation_scope is not None or not isinstance(copy, str) or not copy:
+            return None
+        number = len(journal.get("measures", [])) + 1
+        try:
+            attempt = self._board_dispatch(CapabilityCall(f"{job_id}-measure-{number}", "kicad",
+                                                          {"action": "check", "work_copy_id": copy}))
+        except Exception:  # noqa: BLE001 - an unmeasured stretch is recorded as such
+            attempt = None
+        result = attempt.result if attempt is not None else None
+        values = _plain(result.values) if result is not None and result.state.value == "succeeded" else None
+        values = values.get("result", values) if isinstance(values, dict) else None
+        if not isinstance(values, dict):
+            measure: dict[str, Any] = {"measured": False}
+        else:
+            erc = (values.get("erc") or {}).get("totals") or {}
+            library = values.get("library") or {}
+            measure = {"measured": True, "work_copy_revision": values.get("work_copy_revision"),
+                       "erc_errors": erc.get("error"), "drc_errors": (values.get("totals") or {}).get("error"),
+                       "parts_off_library": library.get("off_library_count")}
+        journal.setdefault("measures", []).append(measure)
+        return measure
+
+    def stalled(self, job_id: str) -> dict[str, Any] | None:
+        """The last two measures when the latest stretch ran out of calls or time without any count
+        going down; None otherwise. A stretch that ended with a report is never stalled."""
+        try:
+            journal = self._journal(job_id)
+        except WorkerError:
+            return None
+        events, measures = journal.get("events", []), journal.get("measures", [])
+        last = events[-1] if events else {}
+        # Out of calls, ended by the limit or by the only report it may still make (PR #259 review:
+        # reporting as told cleared the stop). A finished step is progress whatever the counts.
+        exhausted = last.get("stopped") in STALL_STOPS or (
+            last.get("calls_exhausted") and (last.get("report") or {}).get("status") not in ("step_ready", "done"))
+        if not exhausted or len(measures) < 2:
+            return None
+        before, now = measures[-2], measures[-1]
+        if not (before.get("measured") and now.get("measured")) or _better(now, before):
+            return None
+        return {"before": before, "now": now}
+
     def _finish(self, job_id: str, journal: dict[str, Any], calls: list, outcome: dict[str, Any]) -> dict[str, Any]:
+        measure = self._measure(job_id, journal)
+        if measure is not None:
+            measures = journal["measures"]
+            earlier = next((m for m in reversed(measures[:-1]) if m.get("measured")), None)
+            progress = {"now": measure}
+            if earlier is not None and measure.get("measured"):
+                progress.update(before=earlier, moved=_better(measure, earlier))
+            outcome = dict(outcome, progress=progress)
         self._save(job_id, journal)
         report = outcome.get("report") if isinstance(outcome.get("report"), Mapping) else {}
         errors = journal.get("errors_to_show") or {}
@@ -506,6 +643,7 @@ class BoardJobAgent(MechanicalWorker):
         started = monotonic()
         calls: list[dict[str, Any]] = []
         returned: list[dict[str, Any]] = []
+        grace = 0
 
         def stopped(reason: str) -> dict[str, Any]:
             self._abandon()
@@ -521,12 +659,24 @@ class BoardJobAgent(MechanicalWorker):
                     report = _plain(completion.tool_use.get("input"))
                     if not isinstance(report, dict) or report.get("status") not in STATUSES:
                         raise WorkerError("report_malformed", returned)
-                    # The stretch ends here: the next starts fresh from the journal.
+                    # The stretch ends here: the next starts fresh from the journal. A report made after
+                    # the calls ran out says so, for the progress check (PR #259 review).
                     self._abandon()
-                    journal["events"].append({"report": report})
+                    journal["events"].append({"report": report,
+                                              **({"calls_exhausted": True} if len(calls) >= max_calls else {})})
                     return self._finish(job_id, journal, calls, {"status": report["status"], "report": report})
                 if len(calls) >= max_calls:
-                    return stopped("call_limit")
+                    # Out of calls, the stretch may still report, and nothing else: every other call is
+                    # refused, unrun, for up to REPORT_GRACE turns (P0026 rerun: told five calls ahead
+                    # to report, the agent called on and was cut off with no report three times).
+                    if presentation or grace >= REPORT_GRACE:
+                        return stopped("call_limit")
+                    grace += 1
+                    completion = self._complete(job_id, replace(request, tool_images=(), tool_result=json.dumps({
+                        "refused": "out_of_calls",
+                        "detail": "this stretch has used all its calls: only report_step is accepted now. Report "
+                                  "what is done, what is left and what is blocking it."})))
+                    continue
                 if monotonic() - started > self._max_seconds:
                     return stopped("time_limit")
                 tool_input = completion.tool_use.get("input") if isinstance(completion.tool_use.get("input"), Mapping) else {}
@@ -568,8 +718,13 @@ class BoardJobAgent(MechanicalWorker):
                     answer, summary, images = self._call(completion.tool_use, f"{job_id}-{len(calls) + 1}")
                     if summary.get("outcome") == "succeeded":
                         if asked.get("action") == "part_facts" and any(asked.get(k) for k in FACTS_SAVES):
-                            # Facts saved: an earlier lookup's answer is out of date.
-                            for old in [k for k in reads if '"part_facts"' in k]:
+                            # Facts saved: only that part's earlier lookup is out of date (P0026:
+                            # every save threw away every other part's facts, and they were asked again).
+                            for old in [k for k in reads if _facts_part(k) in (None, asked.get("part"))]:
+                                del reads[old]
+                            self._save_reads(job_id, reads)
+                        if asked.get("action") in LIBRARY_ACTIONS:
+                            for old in [k for k in reads if _library_read(k)]:
                                 del reads[old]
                             self._save_reads(job_id, reads)
                         if key is not None:
@@ -583,6 +738,7 @@ class BoardJobAgent(MechanicalWorker):
                 self._publish_status(job_id, activity)
                 if self._stop.is_set():
                     return stopped("stopped_by_alx")
+                answer = _with_calls_left(answer, max_calls - len(calls))
                 completion = self._complete(job_id, replace(request, tool_result=answer, tool_images=images))
         except BoardJobStopped:
             return stopped("stopped_by_alx")

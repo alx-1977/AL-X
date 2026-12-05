@@ -77,12 +77,13 @@ class RealRoundTripTests(unittest.TestCase):
             # KiCad's settings file appeared in her copy on save, and is not the design.
             work = root / "storage"
             self.assertTrue(list(work.rglob(checked["work_copy_id"] + "/project/board.kicad_prl")))
-            # Copper drawn as a shape is routing, which he approves before it is written (D-082).
-            self.assertEqual(edited["steps"]["routing"], "needs_approval")
-            success("approve_step", step="routing", work_copy_id=edited["work_copy_id"],
-                    work_copy_revision=edited["work_copy_revision"])
+            # Copper drawn as a shape is routing, which goes to him in the change order (D-085).
+            self.assertEqual(edited["steps"]["routing"], "changed")
+            kicad_call(runtime.executors, "open_in_kicad", {"work_copy_id": edited["work_copy_id"], "what": "board"})
+            order = success("change_order", work_copy_id=edited["work_copy_id"])
             written = success("write_back_kicad_board", work_copy_id=edited["work_copy_id"],
-                              work_copy_revision=edited["work_copy_revision"], project_dir=str(project))
+                              work_copy_revision=edited["work_copy_revision"], project_dir=str(project),
+                              change_order_id=order["change_order_id"])
             self.assertIn("board.kicad_pcb", [Path(path).name for path in written["written"]])
             self.assertIn('(net "SIDE")', (project / "board.kicad_pcb").read_text())
             self.assertFalse((project / "board.kicad_prl").exists())

@@ -43,7 +43,10 @@ WORKER_KICAD_ACTIONS = tuple(item.value for item in (
     KiCadAction.INSPECT, KiCadAction.CHECK, KiCadAction.EDIT, KiCadAction.READ_REFERENCE,
     KiCadAction.ANALYSE_COPPER, KiCadAction.SIMULATE, KiCadAction.CHECK_LAYOUT,
     KiCadAction.FETCH_DATASHEET, KiCadAction.RENDER, KiCadAction.INSPECT_SCHEMATIC, KiCadAction.SELECT,
-    KiCadAction.FIND_PART, KiCadAction.ADD_PART))
+    KiCadAction.FIND_PART, KiCadAction.ADD_PART,
+    # 2 Dec: her worker read the drop-ins' datasheets but could not keep what it read; D-085 has
+    # the worker read each datasheet on its own and keep it, and code compare the two.
+    KiCadAction.PART_FACTS, KiCadAction.SEARCH_JLC, KiCadAction.COMPARE_PARTS, KiCadAction.CHECK_STOCK))
 WORKER_LIMITS: tuple[tuple[str, ArgumentAlternatives], ...] = (
     (MAIL, ((("action", MailAction.READ_ATTACHMENT.value),),)),
     (KICAD, tuple((("action", name),) for name in WORKER_KICAD_ACTIONS)),

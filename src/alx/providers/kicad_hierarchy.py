@@ -173,8 +173,10 @@ def make_hierarchical(project: Path) -> dict[str, Any]:
         schematic = schematic.replace(before, '(path "/%s/%s"' % (root_uuid, sheet["uuid"]))
         schematic = _without_sheet_instances(schematic)
         (project / sheet["filename"]).write_text(schematic)
-        for symbol in re.finditer(r'\n\t\(symbol\n\t\t\(lib_id "[^"]*"\).*?\n\t\t\(uuid "([^"]+)"\)', schematic, re.S):
-            symbol_sheet[symbol.group(1)] = sheet
+        from alx.providers.kicad import sexpr
+        for symbol in sexpr(schematic).named('symbol'):
+            for identifier in symbol.named('uuid')[:1]:
+                symbol_sheet[str(identifier.children[1])] = sheet
     (project / root_file).write_text(_top_sheet(root_uuid, project_name, sheets, _title_block(old_root)))
     settings.setdefault("schematic", {})["top_level_sheets"] = [
         {"filename": root_file, "name": "Root", "uuid": root_uuid}]
@@ -205,6 +207,97 @@ def make_hierarchical(project: Path) -> dict[str, Any]:
         board_path.write_text(board)
     return {"converted": True, "reason": "", "sheets": [sheet["name"] for sheet in sheets], "renamed": renamed,
             "footprints_relinked": relinked, "footprints_not_found": not_found[:40], "bus_aliases_renamed": alias_renames}
+
+
+_SHEET_BLOCK = re.compile(r'^\t\(sheet\n.*?^\t\)\n', re.M | re.S)
+
+
+def adopt_root(project: Path, board_stem: str) -> dict[str, Any]:
+    """Make an import's root sheet the project's root with its pages as children, in place.
+
+    An Altium import (P0026, 4 Dec 2026) can arrive with one page holding sheet symbols whose links
+    still name Altium's .SchDoc files, and the other pages saved side by side; make_hierarchical,
+    for pages with no root, would nest that root page under a new one. Returns what was done.
+    Raises HierarchyError import_needs_friedl when the pages have no root sheet joining
+    them (side by side, the KiCad 10 same-file-name bug), or a link names a page that is not
+    there: those need the KiCad window (procedure step 1)."""
+    pro_path = project / (board_stem + '.kicad_pro')
+    pro = json.loads(pro_path.read_text())
+    top = (pro.get('schematic') or {}).get('top_level_sheets') or []
+    files = [entry.get('filename') for entry in top]
+    if len(set(files)) != len(files):
+        raise HierarchyError('import_needs_friedl', 'two top-level pages share one file name (KiCad 10 import bug): save each '
+                                'page with Save Current Sheet Copy As in the KiCad window first')
+    by_name = {entry.get('name'): entry for entry in top}
+    by_file = {entry.get('filename'): entry for entry in top}
+    roots = []
+    for entry in top:
+        body = (project / entry['filename']).read_text()
+        if _SHEET_BLOCK.search(body):
+            roots.append(entry)
+    if not roots:
+        if len(top) <= 1:
+            return {'repaired': False, 'reason': 'already one root sheet'}
+        raise HierarchyError('import_needs_friedl', 'the pages sit side by side with no root sheet joining them: KiCad joins '
+                                'them only in its window (procedure step 1)')
+    if len(roots) > 1:
+        raise HierarchyError('import_needs_friedl', 'more than one page holds sheet symbols: %s' % ', '.join(e['filename'] for e in roots))
+    root_entry = roots[0]
+    root_text = (project / root_entry['filename']).read_text()
+    root_uuid = re.search(r'^\t\(uuid "([^"]+)"\)', root_text, re.M).group(1)
+    blocks = _SHEET_BLOCK.findall(root_text)
+    children, page = [], 2
+    used = {root_entry['filename']}
+    new_root = root_text
+    written: dict[str, str] = {}
+    for block in blocks:
+        sheet_uuid = re.search(r'^\t\t\(uuid "([^"]+)"', block, re.M).group(1)
+        link = re.search(r'\(property "Sheetfile" "((?:[^"\\]|\\.)*)"', block).group(1)
+        pins = set(re.findall(r'^\t\t\(pin "((?:[^"\\]|\\.)*)"', block, re.M))
+        target = re.sub(r'\.(?i:schdoc)$', '.kicad_sch', link)
+        stem = target[:-len('.kicad_sch')]
+        source = by_file.get(target) or by_name.get(stem)
+        if source is None:
+            raise HierarchyError('import_needs_friedl', 'the root links to %s, which the import did not save' % link)
+        if source is root_entry:
+            raise HierarchyError('import_needs_friedl', 'the root sheet links to itself (%s)' % link)
+        changed = block.replace('"Sheetfile" "%s"' % link, '"Sheetfile" "%s"' % target)
+        changed = re.sub(r'\(path "/"\n(\t+)\(page "[^"]*"\)',
+                         lambda m, n=page: '(path "/%s"\n%s(page "%d")' % (root_uuid, m.group(1), n), changed)
+        page += 1
+        new_root = new_root.replace(block, changed)
+        child = (project / source['filename']).read_text()
+        child = child.replace('(path "/%s"' % source['uuid'], '(path "/%s/%s"' % (root_uuid, sheet_uuid))
+        converted = []
+        for label, name, _shape in _global_labels(child):
+            # A global label that is one of the root's sheet pins becomes hierarchical.
+            if name in pins:
+                child = child.replace(label, _as_hierarchical(label), 1)
+                converted.append(name)
+        child = _without_sheet_instances(child)
+        written[target] = child
+        used.add(source['filename'])
+        children.append({'page': target, 'from': source['filename'], 'sheet_pins': len(pins),
+                         'labels_made_hierarchical': len(set(converted)),
+                         'pins_without_label': sorted(pins - set(converted))[:20]})
+    new_root = new_root.replace('(path "/%s"' % root_entry['uuid'], '(path "/%s"' % root_uuid)
+    new_root = re.sub(r'(\(sheet_instances\n\t\t\(path "/"\n\t\t\t\(page ")[^"]*', r'\g<1>1', new_root)
+    root_file = board_stem + '.kicad_sch'
+    # Every page must be the root or one of its children before anything is written or removed
+    # (PR #259 review: a page the root does not link to was deleted without a word).
+    unlinked = sorted(entry['filename'] for entry in top if entry['filename'] not in used)
+    if unlinked:
+        raise HierarchyError('import_needs_friedl', 'the root sheet does not link to %s: join it in the KiCad '
+                             'window first, or say it is not part of the design' % ', '.join(unlinked))
+    for name in used:
+        if name not in written and name != root_file:
+            (project / name).unlink()
+    for name, body in written.items():
+        (project / name).write_text(body)
+    (project / root_file).write_text(new_root)
+    pro['schematic']['top_level_sheets'] = [{'filename': root_file, 'name': 'Root', 'uuid': root_uuid}]
+    pro_path.write_text(json.dumps(pro, indent=2))
+    return {'repaired': True, 'root': root_file, 'was': root_entry['filename'], 'children': children}
 
 
 def _global_labels(schematic: str) -> list[tuple[str, str, str]]:

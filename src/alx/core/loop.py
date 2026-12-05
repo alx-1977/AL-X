@@ -993,6 +993,18 @@ class CoreAgent:
                 ),
             )
 
+            if (decision.call is not None and snapshot is not None
+                    and snapshot.state.status is GoalStatus.AWAITING_INPUT
+                    and not self._side_effect_free(decision.call)):
+                # A goal parks at the end of each reply. Her effectful call on
+                # the goal she has selected is her decision to carry on with
+                # it, so it resumes here rather than being refused for an
+                # inactive goal and costing a second step to reselect it (D-085;
+                # 27 Nov: 28 such refusals, four turns ending on them).
+                snapshot = self._persist_goal(
+                    replace(snapshot.state, status=GoalStatus.ACTIVE, stop_reason=None),
+                    snapshot, conversation, retention_until, decision_provenance,
+                )
             previous = snapshot
             candidate, proposal_error = self._reduce_goal_proposal(
                 snapshot, decision.goal_proposal, conversation, trigger_event_id,
@@ -2150,15 +2162,19 @@ class CoreAgent:
             # dispatch at a time per goal; the plan's own result decides
             # what follows it.
             return "plan_step_in_flight"
-        definition = self._definition(call.capability_id)
-        if definition is not None and definition.effect_for(call.arguments) in (
-            SideEffect.NONE,
-            SideEffect.ATTENTION_STATE,
-        ):
+        if self._side_effect_free(call):
             return None
         if state is None or state.status is not GoalStatus.ACTIVE:
             return "active_goal_required"
         return None
+
+    def _side_effect_free(self, call: CapabilityCall) -> bool:
+        """Whether a call may run with no active goal: it changes nothing."""
+        definition = self._definition(call.capability_id)
+        return definition is not None and definition.effect_for(call.arguments) in (
+            SideEffect.NONE,
+            SideEffect.ATTENTION_STATE,
+        )
 
     # Text AL/X composed herself and is about to send outward must already have
     # reached Friedl in something she said. This is a property of the artifact,
